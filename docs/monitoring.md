@@ -816,3 +816,439 @@ HAVING COUNT(*) > 4 * (SELECT COUNT(*) / 30.0 FROM events
 
 Tune the multipliers per deployment; record any changes to the band or rate
 policy in the incident-response log so alert history stays interpretable.
+
+---
+
+## 13. Key Metrics Reference — Sources and Thresholds
+
+> **Issue:** #74
+> This section consolidates all key metrics, their sources, alert thresholds, and justifications in one place.
+
+### 13.1 Metric Sources
+
+| Metric | Source | Collection method |
+|--------|--------|-------------------|
+| TVL (`total_assets`) | Soroban `get_total_assets()` | Stellar Horizon event indexer + periodic polling |
+| Share price (`exchange_rate`) | Soroban `get_exchange_rate()` | Periodic polling (every ledger window) |
+| Queue depth | Bull Redis queue | `prom-client` gauge via `bull-board` or custom Bull metrics middleware |
+| Rebalance latency | Agent process | `prom-client` histogram; start timer before `rebalance()` RPC call, observe on confirmation |
+| API p95 latency | Agent HTTP server | `prom-client` histogram `neurowealth_http_request_duration_ms` with labels `method`, `route`, `status` |
+| Error rate | Agent HTTP server | Counter `neurowealth_http_requests_total{status=~"5.."}` |
+| Rebalance count | `RebalanceEvent` stream | Soroban event indexer; `topic = 'rebalance'` |
+| Soroban event counts | Stellar Horizon `/events` API | Event indexer subscribing to vault contract ID |
+| Bull job failed count | Bull Redis queue | `prom-client` gauge `neurowealth_bull_queue_failed_total` |
+
+### 13.2 Alert Thresholds Summary
+
+| Metric | Warning threshold | Critical threshold | Justification |
+|--------|------------------|--------------------|---------------|
+| TVL drop (unexplained) | > 1% in 1 ledger (no WithdrawEvent) | > 5% in 1 ledger (no WithdrawEvent) | See `unexplained_tvl_drop_high` / `_critical` in §4.1 |
+| Queue depth (waiting jobs) | > 50 jobs | > 100 jobs | Backlog of 50+ indicates processing bottleneck; 100+ means jobs are accumulating faster than they are processed |
+| Rebalance latency | > 5 s | > 10 s | Rebalance involves 1 Stellar RPC call (~3–5 s typical); > 10 s indicates RPC congestion or agent bug |
+| API error rate | > 1% over 5 min | > 5% over 5 min | 1% errors warrant investigation; 5% indicates systemic failure |
+| API p95 latency | > 500 ms | > 1 000 ms | Stellar RPC p95 is ~200 ms; application overhead > 500 ms suggests a slow query or downstream timeout |
+| Rebalance frequency | > 6 in 24 h each near cooldown expiry | 24h count > 4× 30-day daily avg | Honest strategies do not rebalance at the maximum allowed rate continuously |
+| `expected_apy` out of band | Outside mean ± 3σ (30-day window) | > 2 000 bps absolute | See §12; values above 20% APY on Blend/DEX USDC are implausible |
+| Vault paused duration | Paused > 1 h | Paused > 24 h (17 280 ledgers) | Short pauses are expected during incidents; extended pauses indicate unresolved incident |
+| Withdrawal spike | 1h volume > 3× 30-day average | — | Coordinated run or insider exit; see §2 |
+| Whale concentration | > 20% of TotalShares | > 50% of TotalShares | See §9 |
+| Blend bad-debt loss | > 1% exchange-rate drop | > 2% exchange-rate drop | See §10 |
+
+---
+
+## 14. Grafana Dashboards
+
+Grafana dashboard JSON is exported and versioned in [`docs/grafana/`](grafana/).
+
+### 14.1 Available dashboards
+
+| File | Dashboard name | Panels |
+|------|---------------|--------|
+| [`grafana/neurowealth-ops-dashboard.json`](grafana/neurowealth-ops-dashboard.json) | NeuroWealth Vault — Operations | TVL, queue depth, rebalance latency, error rate, API p95, share price, deposit/withdrawal volume, firing alerts |
+
+### 14.2 Importing into Grafana
+
+1. Open Grafana → **Dashboards** → **Import**.
+2. Click **Upload JSON file** and select the file from `docs/grafana/`.
+3. Select your **Prometheus** data source when prompted.
+4. Click **Import**.
+
+Or via the Grafana API:
+
+```bash
+curl -X POST \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $GRAFANA_API_KEY" \
+  -d @docs/grafana/neurowealth-ops-dashboard.json \
+  "https://grafana.neurowealth.app/api/dashboards/import"
+```
+
+### 14.3 Prometheus / prom-client setup
+
+The agent backend exposes a `/metrics` endpoint using
+[`prom-client`](https://github.com/siimon/prom-client):
+
+```js
+// agent/src/metrics.js
+const client = require('prom-client');
+
+// Auto-collect default Node.js metrics (heap, event loop lag, etc.)
+client.collectDefaultMetrics({ prefix: 'neurowealth_' });
+
+// Custom metrics — register these and increment/observe them in your handlers:
+exports.httpRequestDuration = new client.Histogram({
+  name: 'neurowealth_http_request_duration_ms',
+  help: 'HTTP request duration in milliseconds',
+  labelNames: ['method', 'route', 'status'],
+  buckets: [10, 50, 100, 250, 500, 1000, 2500, 5000],
+});
+
+exports.httpRequestTotal = new client.Counter({
+  name: 'neurowealth_http_requests_total',
+  help: 'Total HTTP requests',
+  labelNames: ['method', 'route', 'status'],
+});
+
+exports.rebalanceDuration = new client.Gauge({
+  name: 'neurowealth_rebalance_duration_ms',
+  help: 'Duration of the last successful rebalance call in milliseconds',
+});
+
+exports.rebalanceTotal = new client.Counter({
+  name: 'neurowealth_rebalance_total',
+  help: 'Total number of rebalance calls',
+  labelNames: ['protocol', 'status'],
+});
+
+exports.queueWaiting = new client.Gauge({
+  name: 'neurowealth_bull_queue_waiting_total',
+  help: 'Bull queue jobs currently waiting',
+  labelNames: ['queue'],
+});
+
+exports.queueActive = new client.Gauge({
+  name: 'neurowealth_bull_queue_active_total',
+  help: 'Bull queue jobs currently active',
+  labelNames: ['queue'],
+});
+
+exports.queueFailed = new client.Gauge({
+  name: 'neurowealth_bull_queue_failed_total',
+  help: 'Bull queue jobs currently failed',
+  labelNames: ['queue'],
+});
+
+exports.totalAssets = new client.Gauge({
+  name: 'neurowealth_vault_total_assets',
+  help: 'Vault total assets in stroops (1 USDC = 1e7)',
+});
+
+exports.exchangeRate = new client.Gauge({
+  name: 'neurowealth_vault_exchange_rate',
+  help: 'Vault exchange rate (assets per share × 1e7)',
+});
+
+exports.vaultPaused = new client.Gauge({
+  name: 'neurowealth_vault_paused',
+  help: '1 if vault is paused, 0 otherwise',
+});
+
+// Expose the /metrics endpoint
+app.get('/metrics', async (req, res) => {
+  res.set('Content-Type', client.register.contentType);
+  res.end(await client.register.metrics());
+});
+```
+
+Configure Prometheus to scrape the agent:
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: neurowealth-agent
+    static_configs:
+      - targets: ['api.neurowealth.app:3000']
+    metrics_path: /metrics
+    scheme: https
+    scrape_interval: 15s
+```
+
+### 14.4 Datadog alternative
+
+If using Datadog instead of Prometheus + Grafana:
+
+```bash
+# Install the Datadog agent on Railway/Render via environment variables
+DD_API_KEY=<your-api-key>
+DD_SITE=datadoghq.com
+
+# Enable StatsD in the agent process (dogstatsd)
+npm install hot-shots
+
+# In agent/src/metrics.js, replace prom-client with hot-shots:
+const StatsD = require('hot-shots');
+const dogstatsd = new StatsD({ host: 'localhost', port: 8125, prefix: 'neurowealth.' });
+```
+
+See the [Datadog Node.js APM docs](https://docs.datadoghq.com/tracing/setup_overview/setup/nodejs/) for full instrumentation.
+
+---
+
+## 15. On-Call Response Procedures
+
+### Enabled critical Prometheus alerts: response and closure
+
+The source of truth for active Prometheus thresholds is
+[`infra/rules/neurowealth_alerts.yml`](../infra/rules/neurowealth_alerts.yml).
+Queue depth is Bull waiting-job backlog; it does not measure chain event
+ingestion. Event ingestion lag is the difference between the latest chain
+ledger and the maximum `vault_events.ledger_sequence`. There is currently no
+Prometheus rule for that lag, so responders must check it directly:
+
+```sql
+SELECT MAX(ledger_sequence) AS last_stored_event_ledger,
+       COUNT(*) AS stored_events
+FROM vault_events;
+```
+
+Compare that value with `getLatestLedger` from the configured, same-network
+Soroban RPC. Missing event coverage requires the RPC backfill procedure in
+[`INCIDENT_RUNBOOK.md` §5.4](INCIDENT_RUNBOOK.md#54-stellar-rpc-unavailable-p1).
+
+| Enabled critical alert | Trigger and rationale | First response and diagnosis | Owner role | Close only when |
+|---|---|---|---|---|
+| `AgentDown` | `(time() - agent_last_decision_loop_timestamp_seconds) > 300` for 2 min; 5 min detects a stalled decision loop, with 2 min scrape tolerance. | `curl --max-time 10 http://127.0.0.1:3001/health`; `docker compose ps`; `docker compose logs --tail=200 agent`; inspect lease/state store. Do not start a second primary while lease ownership is unclear. | Platform on-call; escalate to Incident Commander | One active lease owner; `/health` and decision timestamp healthy for 15 min; listener continuity checked. |
+| `QueueDepthCritical` | `queue_depth > 500` for 1 min; 500 waiting jobs is the configured severe backlog threshold, with 1 min persistence to filter brief bursts. | `curl --fail --show-error http://127.0.0.1:3001/api/metrics/snapshot`; `docker compose logs --tail=200 agent`; identify queue name, failed/waiting jobs, Redis reachability, worker throughput, DB and RPC failures. Compare queue backlog with the separate event-ledger lag query above. | Platform on-call | Queue below 100 for 15 min, workers healthy, and no unresolved failed jobs or ingestion gap. |
+| `VaultPausedTooLong` | `neurowealth_vault_paused == 1` for 1440 min (24 h); the delay flags a prolonged service interruption, not authorization to unpause. | `stellar contract invoke --id "$VAULT_CONTRACT_ID" --source "$OWNER_ID" --network "$NETWORK" --rpc-url "$RPC_URL" --send=no -- is_paused`; review pause event/cause, incident status, balances and pending admin actions. Never unpause solely to clear an alert. | Protocol lead + Incident Commander | Authorized unpause is confirmed on-chain, safety checks pass, and paused metric remains 0 for 15 min. If intentionally paused, keep the incident tracked and document the accepted alert state; do not claim recovery. |
+| `UnexplainedTvlDropCritical` | TVL drops >5% over 1 min without a matching withdrawal or authorized asset-decrease counter; >5% is the immediate loss-signature threshold. | Treat as possible loss: pause/emergency-pause through approved owner process, stop agent, compare `get_total_assets`, `get_total_shares`, protocol balances, events and transaction hashes using the explicit network/RPC invocation above. | Protocol lead + Security lead | Root cause reconciled to authorized events/balances; invariant checks pass and monitoring is healthy for 15 min. |
+| `AssetsUpdatedSustainedBleedDrain` | Cumulative reported asset decreases >300 bps over 24 h; captures a sustained >3% decline even when each update is individually small. | Review `update_total_assets` calls, protocol balances, agent key and yield source; stop agent and pause if unexplained. Rotate credentials only under key-compromise procedure. | Security lead + Protocol lead | Decrease is explained and reconciled, compromised/misconfigured source is contained, and asset trend is stable for 15 min. |
+| `ShareSupplyUnaccountedDrift` | Total shares change in 1 min without deposit/withdraw counters; any unexplained supply mutation violates accounting invariants, so it pages immediately (`for: 0m`). | Query `get_total_shares`, `get_total_assets`, and affected users' `get_shares`/`get_balance` on the explicit network; treat as accounting invariant failure, pause, and preserve ledger/transaction evidence. | Protocol lead + Security lead | Every share change is accounted for, balances reconcile, and read-only invariant checks remain healthy for 15 min. |
+| `RpcTlsCertificateExpired` / `RpcTlsCertificateExpiryCritical` | The configured RPC endpoint certificate has expired, or has < 7 days remaining, per the `rpc_tls_certificate` job. TLS-validating RPC calls fail once the certificate lapses. | Check `openssl s_client -connect <host>:<port> -servername <host> </dev/null 2>/dev/null \| openssl x509 -noout -dates`; contact the RPC provider or renew the certificate; if renewal cannot land in time, move `SOROBAN_RPC_URL`/`RPC_TLS_ENDPOINTS` to a healthy endpoint and verify RPC calls. | Platform on-call | Endpoint presents a certificate with > 21 days remaining (`neurowealth_rpc_tls_certificate_expiry_timestamp_seconds - time()`) and the probe succeeds. See [§16](#16-rpc-tls-certificate-expiry). |
+
+For every alert, record the firing time, observed metric/value, network and
+contract, diagnosis commands/results, action owner, and the recovery evidence.
+Alert closure requires an observed return to the clear condition for at least
+15 minutes plus the row-specific checks above; a resolved PagerDuty notification
+by itself is not evidence of recovery. Queue backlog and event-ingestion lag
+must be reported separately.
+
+> **Escalation path:** automated alert → on-call engineer → engineering lead
+
+### 15.1 Escalation tiers
+
+| Tier | Who | Trigger | Response SLA |
+|------|-----|---------|-------------|
+| Automated | PagerDuty / OpsGenie | Alert fires | Immediate page |
+| On-call engineer | Rotating weekly | P0 or P1 alert | < 5 min acknowledge (P0), < 15 min (P1) |
+| Engineering lead | Named individual | P0 unresolved after 30 min | On-call escalates manually |
+| Incident commander | CTO / security lead | Security incident or active exploit | Engineering lead escalates |
+
+### 15.2 Alert response procedures
+
+#### P0 — Critical (< 5 min SLA)
+
+These require immediate action without waiting for root cause analysis.
+
+**`unexplained_tvl_drop_critical` — TVL drop > 5% with no matching WithdrawEvent**
+
+```
+1. Call pause() or emergency_pause() IMMEDIATELY
+   stellar contract invoke --id $VAULT_CONTRACT_ID --source $OWNER_SECRET \
+     --network mainnet -- emergency_pause
+
+2. Suspend the agent process on Railway:
+   railway redeploy --service agent --env AGENT_DISABLED=true
+   (or kill the container / set replicas to 0)
+
+3. Gather evidence:
+   a. stellar contract invoke -- get_total_assets
+   b. stellar contract invoke -- get_idle_balance
+   c. stellar contract invoke -- get_deployed_assets
+   d. Check Blend pool balance: stellar contract invoke --id $BLEND_POOL -- get_balance --user $VAULT_CONTRACT_ID
+   e. Query Stellar Horizon for last 100 events on the vault contract
+
+4. Page the engineering lead and open an incident in the incident tracker.
+
+5. Follow INCIDENT_RESPONSE.md for the full runbook.
+```
+
+**`share_supply_unaccounted_drift` — TotalShares changed with no deposit/withdraw events**
+
+```
+1. Call emergency_pause() IMMEDIATELY
+2. Halt all indexers and off-chain processes
+3. Notify the security response team — this indicates possible storage manipulation
+4. Follow SECURITY.md and INCIDENT_RESPONSE.md
+```
+
+**`tvl_share_asymmetry_broken_invariant` — TotalShares == 0 with assets > 0 (or vice versa)**
+
+```
+1. Call emergency_pause() IMMEDIATELY
+2. Do not attempt any contract interactions until root cause is confirmed
+3. Escalate to smart contract auditor
+```
+
+#### P1 — High (< 15 min SLA)
+
+**`unexplained_tvl_drop_high` — TVL drop > 1% with no WithdrawEvent**
+
+```
+1. Query get_current_protocol() — identify where funds are deployed
+2. Query Blend pool and DEX pool balances
+3. If discrepancy confirmed: call pause() and escalate to engineering lead
+4. If external protocol loss (Blend bad debt): document and decide whether to rebalance out
+5. Reference docs/BLEND_INTEGRATION_RESEARCH.md for bad-debt response options
+```
+
+**`pause_duration_exceeded` — Vault paused > 24 h**
+
+```
+1. Confirm the incident that triggered the pause is fully resolved
+2. Review post-incident report; get sign-off from engineering lead
+3. Call unpause():
+   stellar contract invoke --id $VAULT_CONTRACT_ID --source $OWNER_SECRET \
+     --network mainnet -- unpause
+4. Monitor TVL and error rate for 30 min after unpause
+```
+
+**`withdrawal_spike` — 1h withdrawal volume > 3× 30-day average**
+
+```
+1. Check get_idle_balance() vs expected withdrawal demand
+2. Review macro market conditions — is there a broader DeFi event?
+3. If withdrawal demand exceeds idle balance, the partial-withdrawal path activates:
+   see docs/PARTIAL_WITHDRAWAL_BEHAVIOR.md
+4. Monitor queue depth — large withdrawals may queue behind each other
+5. Consider a temporary TVL cap reduction if the source appears malicious
+```
+
+**`apy_out_of_band` — rebalance expected_apy outside rolling confidence band**
+
+```
+1. Cross-check reported APY against Blend pool's current supply rate
+2. If agent is reporting an APY that differs from on-chain protocol rate by > 50 bps,
+   the agent's yield oracle feed may be stale or compromised
+3. If unexplained: treat agent key as potentially compromised
+   Follow AGENT_KEY_COMPROMISE_RUNBOOK.md
+4. Suspend the agent process; do not allow further rebalances until resolved
+```
+
+#### P2 — Medium (< 30 min SLA)
+
+**`rebalance_rate_spike` — rebalance count > 4× 30-day daily average**
+
+```
+1. Check if a new strategy config was accidentally set to force-rebalance frequently
+2. Verify the agent is not duplicated (multiple instances calling rebalance concurrently)
+3. Review recent rebalance events for abnormal protocol switches
+4. If no legitimate explanation: suspend the agent and investigate
+```
+
+**`queue_depth_high` — Bull queue waiting > 50 jobs**
+
+```
+1. Check agent process logs: railway logs --tail 100
+2. If jobs are failing: railway logs | grep "failed"
+3. Common causes: Stellar RPC timeout, database connection exhausted, Redis memory full
+4. Scale up if load-related: increase MAX_QUEUE_CONCURRENCY in env vars
+5. Purge stale failed jobs if safe: access Bull dashboard or redis-cli
+```
+
+### 15.3 Routine health check schedule
+
+| Check | Frequency | Who | Method |
+|-------|-----------|-----|--------|
+| Health check endpoint (`/health/ready`) | Continuous (Railway, every 10 s) | Automated | Railway health check |
+| TVL and share price | Every 5 min | Automated | Prometheus scrape → Grafana |
+| Queue depth | Every 1 min | Automated | prom-client gauge |
+| Rebalance decisions | Every 1 h | Agent (automated) | Decision loop |
+| Agent APY confidence band | Every rebalance event | Automated | Prometheus alert rule |
+| Full-history secret scan | Weekly (Sunday 02:00 UTC) | CI | `gitleaks/gitleaks-action` in `ci.yml` |
+| On-call handoff | Weekly | On-call engineer | Slack handoff + PagerDuty rotation |
+| Incident review | After every P0/P1 incident | Engineering team | Post-incident report within 48 h |
+| Dependency audit | Weekly | CI | `cargo audit`, `npm audit` |
+
+### 15.4 Links to related runbooks
+
+| Document | When to use |
+|----------|------------|
+| [`docs/INCIDENT_RESPONSE.md`](INCIDENT_RESPONSE.md) | Full incident management process |
+| [`docs/AGENT_KEY_COMPROMISE_RUNBOOK.md`](AGENT_KEY_COMPROMISE_RUNBOOK.md) | Agent keypair is compromised |
+| [`docs/DISASTER_RECOVERY.md`](DISASTER_RECOVERY.md) | Catastrophic failure or data loss |
+| [`docs/REBALANCE_FAILURE_RECOVERY.md`](REBALANCE_FAILURE_RECOVERY.md) | Rebalance fails or leaves funds stuck |
+| [`docs/ISSUER_FREEZE_CONTINGENCY.md`](ISSUER_FREEZE_CONTINGENCY.md) | USDC issuer freezes the vault wallet |
+| [`docs/BLEND_INTEGRATION_RESEARCH.md`](BLEND_INTEGRATION_RESEARCH.md) | Blend bad-debt event response |
+| [`SECURITY.md`](../SECURITY.md) | Trust model and threat analysis |
+
+---
+
+## 16. RPC TLS Certificate Expiry
+
+The `rpc-tls-exporter` (`infra/metrics/rpc-tls-exporter.js`) opens a TLS
+handshake with every configured RPC endpoint once per probe interval and
+reports the leaf certificate's `notAfter` date. It is scraped by the
+`rpc_tls_certificate` job in [`infra/prometheus.yml`](../infra/prometheus.yml)
+and does not require Agent code changes.
+
+### Metrics
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `neurowealth_rpc_tls_certificate_expiry_timestamp_seconds` | Gauge | `endpoint` | Unix timestamp of the certificate's `notAfter` date from the last successful probe |
+| `neurowealth_rpc_tls_probe_success` | Gauge | `endpoint` | 1 = TLS handshake succeeded, 0 = probe failed |
+| `neurowealth_rpc_tls_probe_duration_seconds` | Gauge | `endpoint` | Duration of the last probe |
+
+### Thresholds and alerts
+
+| Alert | Condition | Severity | Action |
+| --- | --- | --- | --- |
+| `RpcTlsCertificateExpiryWarning` | ≤ 21 days remaining | warning | Confirm who owns renewal and schedule it |
+| `RpcTlsCertificateExpiryCritical` | < 7 days remaining | critical | Renew now or switch `SOROBAN_RPC_URL`/`RPC_TLS_ENDPOINTS` |
+| `RpcTlsCertificateExpired` | ≤ 0 seconds remaining | critical | RPC over TLS is failing; rotate or switch endpoints immediately |
+| `RpcTlsProbeFailing` | `neurowealth_rpc_tls_probe_success == 0` for 10 min | warning | Expiry is unknown; check reachability and exporter logs |
+
+The exporter also logs a warning line with the remaining lifetime once a
+certificate crosses the warning or critical threshold. Thresholds default to
+21/7 days and are configurable with `RPC_TLS_WARNING_DAYS` and
+`RPC_TLS_CRITICAL_DAYS`.
+
+### Running the exporter
+
+```bash
+# Local (Node 18+; prom-client is declared in infra/metrics/package.json)
+cd infra/metrics && npm install && \
+  RPC_TLS_ENDPOINTS="https://soroban-testnet.stellar.org" npm run exporter
+
+# With the monitoring stack (Prometheus + Grafana + Alertmanager)
+RPC_TLS_ENDPOINTS="https://soroban-testnet.stellar.org" \
+  docker compose -f infra/docker-compose.monitoring.yml up -d
+```
+
+### Tests
+
+The probe and exporter are tested against a controlled endpoint: a local HTTPS
+server with a freshly generated, short-lived self-signed certificate. No
+external network access is required.
+
+```bash
+cd infra/metrics && npm test
+```
+
+### Response steps when an alert fires
+
+1. Confirm the expiry and the endpoint currently serving traffic:
+
+   ```bash
+   openssl s_client -connect <host>:443 -servername <host> </dev/null 2>/dev/null \
+     | openssl x509 -noout -subject -dates -issuer
+   ```
+
+2. For a provider-managed certificate, open a renewal request with the RPC
+   provider and track it against the expiry date.
+3. For a self-managed certificate, renew and reload it before expiry.
+4. If renewal cannot complete before the expiry date, switch
+   `SOROBAN_RPC_URL` and `RPC_TLS_ENDPOINTS` to a healthy endpoint and verify
+   RPC calls before the old certificate lapses.
+5. Close the alert only when the probe succeeds and the endpoint presents a
+   certificate with more than 21 days remaining.

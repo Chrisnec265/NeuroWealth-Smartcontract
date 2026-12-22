@@ -1,0 +1,460 @@
+# NeuroWealth Vault — Prometheus Alert Rules
+#
+# Referenced from infra/prometheus.yml via rule_files.
+# Severity levels: critical (page immediately), warning (investigate).
+#
+# Alert thresholds align with docs/monitoring.md §4 and §8.
+
+groups:
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Agent Service Health
+  # ──────────────────────────────────────────────────────────────────────────
+  - name: agent_health
+    rules:
+
+      # Agent down: decision loop hasn't completed in 5 minutes
+      - alert: AgentDown
+        expr: |
+          (time() - agent_last_decision_loop_timestamp_seconds) > 300
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NeuroWealth agent is unresponsive"
+          description: >
+            The agent's decision loop has not completed in over 5 minutes
+            (last seen {{ $value | humanizeDuration }} ago). The vault will
+            not be rebalanced and yield may not be harvested. Check the agent
+            process and logs immediately.
+          runbook: "docs/INCIDENT_RUNBOOK.md#51-agent-down-or-heartbeat-stale-p1"
+
+      # HTTP error rate above 5%
+      - alert: AgentHighErrorRate
+        expr: |
+          (
+            sum(rate(http_errors_total[5m]))
+            /
+            sum(rate(http_requests_total[5m]))
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent HTTP error rate > 5%"
+          description: >
+            The agent API error rate is {{ $value | humanizePercentage }} over
+            the last 5 minutes (threshold: 5%). This may indicate downstream
+            RPC failures or unexpected input.
+
+      # High p99 latency
+      - alert: AgentHighP99Latency
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent API p99 latency > 5s"
+          description: >
+            The 99th-percentile HTTP response time is {{ $value }}s over the
+            last 5 minutes. Investigate slow Stellar RPC calls.
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Queue Health
+  # ──────────────────────────────────────────────────────────────────────────
+  - name: queue_health
+    rules:
+
+      # Queue depth above 100
+      - alert: QueueDepthHigh
+        expr: queue_depth > 100
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bull queue depth > 100"
+          description: >
+            The {{ $labels.queue_name }} queue has {{ $value }} waiting jobs.
+            The agent may be falling behind. Check agent throughput and Redis
+            connectivity.
+
+      # Queue depth critically high
+      - alert: QueueDepthCritical
+        expr: queue_depth > 500
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bull queue depth critically high (> 500)"
+          description: >
+            The {{ $labels.queue_name }} queue has {{ $value }} waiting jobs.
+            The backlog is severe — user transactions may be delayed. Scale
+            the agent or investigate failures immediately.
+
+      # A single stuck financial job must signal even with a shallow backlog.
+      - alert: QueueOldestFinancialJobStuck
+        expr: |
+          (neurowealth_queue_pending_jobs > 0)
+          and on (environment, network, queue_name)
+          (neurowealth_queue_oldest_pending_age_seconds > 120)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Oldest transaction job stuck in {{ $labels.environment }} ({{ $labels.network }})"
+          description: >
+            The oldest pending financial job in {{ $labels.queue_name }} has
+            been waiting for {{ $value | humanizeDuration }}. The explicit
+            pending-job condition suppresses empty-queue noise.
+          runbook: "docs/runbooks/queue-backlog.md"
+
+      - alert: QueueWorkersSaturated
+        expr: |
+          (neurowealth_queue_pending_jobs > 0)
+          and on (environment, network, queue_name)
+          (neurowealth_queue_active_workers >= 5)
+          and on (environment, network, queue_name)
+          (neurowealth_queue_oldest_pending_age_seconds > 60)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Transaction workers saturated in {{ $labels.environment }} ({{ $labels.network }})"
+          description: "All five workers are active while transaction jobs remain queued."
+          runbook: "docs/runbooks/queue-backlog.md"
+
+      - alert: QueueRepeatedSubmissionFailures
+        expr: increase(neurowealth_queue_submission_failures_total[10m]) >= 3
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated transaction failures in {{ $labels.environment }} ({{ $labels.network }})"
+          description: "At least three transaction job attempts failed in the last 10 minutes for {{ $labels.queue_name }}."
+          runbook: "docs/runbooks/queue-backlog.md"
+
+      - alert: QueueDeadLetterGrowth
+        expr: increase(neurowealth_queue_dead_letter_growth_total[10m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Financial jobs entered the dead-letter queue in {{ $labels.environment }} ({{ $labels.network }})"
+          description: "A transaction exhausted retries and was moved to {{ $labels.queue_name }}'s dead-letter queue."
+          runbook: "docs/runbooks/queue-backlog.md"
+
+  - name: event_ingestion_health
+    rules:
+
+      - alert: EventIngestionLedgerLag
+        expr: |
+          (neurowealth_event_listener_latest_observed_ledger
+            - on (environment, network)
+          neurowealth_event_listener_last_processed_ledger) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Event listener is behind in {{ $labels.environment }} ({{ $labels.network }})"
+          description: "The listener is more than 10 ledgers behind the latest ledger observed from RPC."
+          runbook: "docs/runbooks/event-ingestion.md"
+
+      - alert: EventIngestionCheckpointStale
+        expr: neurowealth_event_listener_checkpoint_age_seconds > 60
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Event checkpoint stale in {{ $labels.environment }} ({{ $labels.network }})"
+          description: "No successful poll and processing pass completed for {{ $value | humanizeDuration }}. HTTP health alone does not prove event ingestion is advancing."
+          runbook: "docs/runbooks/event-ingestion.md"
+
+      - alert: EventIngestionProcessingFailures
+        expr: increase(neurowealth_event_listener_processing_failures_total[5m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Event ingestion failures in {{ $labels.environment }} ({{ $labels.network }})"
+          description: "The event listener recorded a polling or processing failure in the last five minutes."
+          runbook: "docs/runbooks/event-ingestion.md"
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Vault On-Chain Metrics
+  # ──────────────────────────────────────────────────────────────────────────
+  - name: vault_health
+    rules:
+
+      # Vault paused
+      - alert: VaultPaused
+        expr: neurowealth_vault_paused == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vault is paused"
+          description: >
+            The vault has been paused for at least 5 minutes. Users cannot
+            deposit or withdraw. Investigate whether the pause is intentional
+            (maintenance) or triggered by the circuit breaker.
+
+      # Vault paused for an extended period (docs/monitoring.md §2)
+      - alert: VaultPausedTooLong
+        expr: neurowealth_vault_paused == 1
+        for: 1440m   # 24 hours
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault paused for over 24 hours"
+          description: >
+            The vault has been paused for more than 24 hours. Review the
+            post-incident status and plan the unpause. Users are unable to
+            withdraw (except via emergency_withdraw).
+
+      # Circuit breaker counter climbing
+      - alert: VaultCircuitBreakerApproachingThreshold
+        expr: neurowealth_vault_consecutive_failures >= 2
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vault circuit breaker at {{ $value }} consecutive failures"
+          description: >
+            The vault has {{ $value }} consecutive failed rebalances. At 3
+            (default), the circuit breaker will auto-pause the vault.
+            Investigate the rebalance failure immediately.
+
+      # Unexplained TVL drop > 5% (docs/monitoring.md §4.1)
+      - alert: UnexplainedTvlDropCritical
+        expr: |
+          (
+            (neurowealth_vault_total_assets - neurowealth_vault_total_assets offset 1m)
+            / neurowealth_vault_total_assets offset 1m
+          ) < -0.05
+          unless (
+            increase(neurowealth_vault_withdraw_amount_total[1m]) > 0
+            or
+            increase(neurowealth_vault_assets_updated_decrease_total[1m]) > 0
+          )
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault TVL dropped > 5% without a matching WithdrawEvent"
+          description: >
+            Total assets fell by {{ $value | humanizePercentage }} in the last
+            minute without a corresponding WithdrawEvent or authorized
+            AssetsUpdatedEvent. This is an active exploit signature. EMERGENCY
+            PAUSE the vault immediately.
+          runbook: "docs/monitoring.md#alert-unexplained_tvl_drop_critical-active-exploit-signature"
+
+      # Unexplained TVL drop > 1% (docs/monitoring.md §4.1)
+      - alert: UnexplainedTvlDropHigh
+        expr: |
+          (
+            (neurowealth_vault_total_assets - neurowealth_vault_total_assets offset 1m)
+            / neurowealth_vault_total_assets offset 1m
+          ) < -0.01
+          unless (
+            increase(neurowealth_vault_withdraw_amount_total[1m]) > 0
+            or
+            increase(neurowealth_vault_assets_updated_decrease_total[1m]) > 0
+          )
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vault TVL dropped > 1% without a matching WithdrawEvent"
+          description: >
+            Total assets fell {{ $value | humanizePercentage }} in the last
+            minute without a corresponding event. This may indicate unreported
+            protocol losses or slippage.
+
+      # Slow-bleed: > 150 bps hourly decrease (docs/monitoring.md §8)
+      - alert: AssetsUpdatedHourlyDecreaseCluster
+        expr: |
+          (
+            sum_over_time(
+              (neurowealth_vault_assets_updated_decrease_stroops_total)[1h:]
+            )
+            / avg_over_time(neurowealth_vault_total_assets[1h])
+            * 10000
+          ) > 150
+          or
+          increase(neurowealth_vault_assets_updated_decrease_total[1h]) >= 2
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vault assets decreased > 150 bps or 2+ times in 1 hour"
+          description: >
+            The vault has reported repeated or large asset decreases over the
+            last hour. This may indicate a slow-bleed extraction attempt. Check
+            agent update_total_assets calls and protocol balances.
+
+      # Sustained bleed: > 300 bps in 24h (docs/monitoring.md §8)
+      - alert: AssetsUpdatedSustainedBleedDrain
+        expr: |
+          (
+            sum_over_time(
+              (neurowealth_vault_assets_updated_decrease_stroops_total)[24h:]
+            )
+            / avg_over_time(neurowealth_vault_total_assets[24h])
+            * 10000
+          ) > 300
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault cumulative asset decrease > 300 bps over 24 hours"
+          description: >
+            The vault has lost more than 3% of assets via update_total_assets
+            decreases over the past 24 hours. Possible compromised agent or
+            yield oracle. PAUSE the vault and rotate the agent key.
+
+      # Share supply drift (docs/monitoring.md §4.1)
+      - alert: ShareSupplyUnaccountedDrift
+        expr: |
+          (changes(neurowealth_vault_total_shares[1m]) > 0)
+          unless (
+            increase(neurowealth_vault_deposit_events_total[1m]) > 0
+            or
+            increase(neurowealth_vault_withdraw_events_total[1m]) > 0
+          )
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "TotalShares changed without a corresponding deposit/withdraw event"
+          description: >
+            An accounting invariant has been violated: the total share supply
+            changed without any deposit or withdrawal event. This indicates
+            possible storage corruption or unauthorized state manipulation.
+            EMERGENCY PAUSE immediately.
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Stellar RPC Health
+  # ──────────────────────────────────────────────────────────────────────────
+  - name: stellar_rpc_health
+    rules:
+
+      # High p99 RPC latency
+      - alert: StellarRpcHighLatency
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(stellar_rpc_latency_seconds_bucket[5m])) by (le, operation)
+          ) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Stellar RPC p99 latency > 10s for {{ $labels.operation }}"
+          description: >
+            The 99th-percentile Stellar RPC call time for {{ $labels.operation }}
+            is {{ $value }}s. The agent may fail to submit transactions within
+            Stellar's network timeouts.
+
+      # RPC error rate
+      - alert: StellarRpcHighErrorRate
+        expr: |
+          (
+            sum(rate(stellar_rpc_errors_total[5m])) by (operation)
+            /
+            (sum(rate(stellar_rpc_latency_seconds_count[5m])) by (operation) + 1)
+          ) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Stellar RPC error rate > 10% for {{ $labels.operation }}"
+          description: >
+            More than 10% of {{ $labels.operation }} RPC calls are failing.
+            Check Stellar network status and RPC endpoint health.
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # RPC TLS Certificate Expiry (#788)
+  #
+  # Source: rpc-tls-exporter (infra/metrics/rpc-tls-exporter.js), scraped by
+  # the rpc_tls_certificate job in infra/prometheus.yml.
+  # ──────────────────────────────────────────────────────────────────────────
+  - name: rpc_tls_certificate
+    rules:
+
+      # Certificate already expired — RPC over TLS will fail immediately.
+      - alert: RpcTlsCertificateExpired
+        expr: |
+          (neurowealth_rpc_tls_certificate_expiry_timestamp_seconds - time()) <= 0
+          and on (endpoint)
+          neurowealth_rpc_tls_probe_success == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RPC TLS certificate expired for {{ $labels.endpoint }}"
+          description: >
+            The certificate presented by {{ $labels.endpoint }} has expired.
+            RPC calls that validate TLS will fail. Renew or rotate the
+            endpoint certificate with the RPC provider, or switch
+            SOROBAN_RPC_URL and RPC_TLS_ENDPOINTS to a healthy endpoint.
+            Confirm with: openssl s_client -connect <host>:<port>
+            -servername <host> </dev/null 2>/dev/null | openssl x509 -noout -dates
+          runbook: "docs/monitoring.md#16-rpc-tls-certificate-expiry"
+
+      # Less than 7 days remaining — renewal must be completed now.
+      - alert: RpcTlsCertificateExpiryCritical
+        expr: |
+          (neurowealth_rpc_tls_certificate_expiry_timestamp_seconds - time()) < 7 * 86400
+          and on (endpoint)
+          neurowealth_rpc_tls_probe_success == 1
+          and on (endpoint)
+          (neurowealth_rpc_tls_certificate_expiry_timestamp_seconds - time()) > 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RPC TLS certificate expires in {{ $value | humanizeDuration }} for {{ $labels.endpoint }}"
+          description: >
+            The certificate presented by {{ $labels.endpoint }} expires in
+            less than 7 days. Open a renewal with the RPC provider now and
+            schedule the switch before expiry. If renewal cannot be completed
+            in time, move SOROBAN_RPC_URL and RPC_TLS_ENDPOINTS to a healthy
+            endpoint and verify RPC calls before the certificate lapses.
+          runbook: "docs/monitoring.md#16-rpc-tls-certificate-expiry"
+
+      # Less than 21 days remaining — start the renewal process.
+      - alert: RpcTlsCertificateExpiryWarning
+        expr: |
+          (neurowealth_rpc_tls_certificate_expiry_timestamp_seconds - time()) < 21 * 86400
+          and on (endpoint)
+          neurowealth_rpc_tls_probe_success == 1
+          and on (endpoint)
+          (neurowealth_rpc_tls_certificate_expiry_timestamp_seconds - time()) >= 7 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "RPC TLS certificate expires in {{ $value | humanizeDuration }} for {{ $labels.endpoint }}"
+          description: >
+            The certificate presented by {{ $labels.endpoint }} expires in
+            less than 21 days. Confirm who owns renewal (provider-managed or
+            self-managed) and schedule it; no outage is imminent yet.
+          runbook: "docs/monitoring.md#16-rpc-tls-certificate-expiry"
+
+      # The probe itself cannot complete a TLS handshake (DNS, network,
+      # expired certificate, or exporter misconfiguration).
+      - alert: RpcTlsProbeFailing
+        expr: neurowealth_rpc_tls_probe_success == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RPC TLS certificate probe failing for {{ $labels.endpoint }}"
+          description: >
+            The rpc-tls exporter could not complete a TLS handshake with
+            {{ $labels.endpoint }} for 10 minutes, so certificate expiry is
+            unknown. Check endpoint reachability, whether the certificate
+            already expired, and the exporter logs.
+          runbook: "docs/monitoring.md#16-rpc-tls-certificate-expiry"

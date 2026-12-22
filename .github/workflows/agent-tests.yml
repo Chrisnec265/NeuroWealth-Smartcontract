@@ -1,0 +1,74 @@
+name: Agent Tests
+
+on:
+  pull_request:
+    paths:
+      - 'agent/**'
+      - '.github/workflows/agent-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agent-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      TEST_REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+      - name: Verify historical date range boundaries
+        working-directory: agent
+        run: npx --yes tsx@4.20.6 src/historyDateRange.test.ts
+      - name: Install agent dependencies
+        working-directory: agent
+        run: npm ci
+      - name: Verify notification batch cutoff
+        working-directory: agent
+        run: npx --yes tsx@4.20.6 src/alertEngine.test.ts
+      - name: Run the discovered agent test suite
+        working-directory: agent
+        shell: bash
+        run: |
+          mkdir -p test-reports
+          npm test 2>&1 | tee test-reports/agent-tests.log
+
+      - name: Upload agent test reports
+        if: ${{ !cancelled() && hashFiles('agent/test-reports/**') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-test-reports
+          path: agent/test-reports/
+          retention-days: 14
+
+  queue-metrics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+      - run: npm ci
+      - run: npm run test:queue-metrics

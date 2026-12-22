@@ -1,8 +1,192 @@
 {
+  "VaultMetadata": {
+    "deposit": "Deposit USDC",
+    "dashboard": "Vault Dashboard",
+    "withdraw": "Withdraw USDC"
+  },
   "Index": {
     "title": "NeuroWealth | AI-Powered DeFi Yield Platform",
     "description": "Autonomous AI investment agent managing smart contract yield strategies.",
     "getStarted": "Get Started",
     "language": "Language"
+  },
+  "Header": {
+    "tagline": "Autonomous DeFi Yield on Stellar",
+    "nav": {
+      "dashboard": "Dashboard",
+      "strategies": "Strategies",
+      "transactions": "Transactions",
+      "whatsapp": "WhatsApp Bot"
+    }
+  },
+  "Hero": {
+    "badge": "AI-Powered Autonomous Yield Engine"
+  },
+  "BalanceCard": {
+    "title": "Total Portfolio Value",
+    "protected": "Soroban Vault Protected",
+    "usdLabel": "USD",
+    "rateLabel": "Rate",
+    "deposit": "Deposit",
+    "withdraw": "Withdraw"
+  },
+  "EarningsCard": {
+    "title": "Yield Earnings",
+    "autoCompounded": "Auto-Compounded",
+    "yieldNote": "Yield generated autonomously by AI agent strategy",
+    "today": "Today",
+    "week": "7 Days",
+    "month": "30 Days"
+  },
+  "StrategyBadge": {
+    "title": "Current Strategy",
+    "apyLabel": "Net APY",
+    "weeklyGain": "+0.4% this week",
+    "optimiseQuestion": "Want to optimise risk?",
+    "conservative": "Conservative",
+    "balanced": "Balanced",
+    "growth": "Growth",
+    "descriptions": {
+      "conservative": "Blend stablecoin lending (Low risk)",
+      "balanced": "Optimal lending + DEX liquidity mix (Recommended)",
+      "growth": "Multi-protocol DEX LP deployment (Higher yield)"
+    }
+  },
+  "TransactionHistory": {
+    "title": "Transaction History",
+    "noTransactions": "No transactions yet",
+    "deposit": "Deposit",
+    "withdraw": "Withdrawal",
+    "rebalance": "Rebalance",
+    "harvest": "Harvest"
+  },
+  "WhatsAppCard": {
+    "title": "WhatsApp Integration",
+    "live": "Live Bot",
+    "heading": "Interact via WhatsApp Chat",
+    "description": "No browser or wallet needed! Simply text our Twilio bot to verify with OTP, check balance, deposit, or withdraw on the go.",
+    "webhookLabel": "Webhook URL:",
+    "demoUser": "User: deposit 100 USDC",
+    "demoAgent": "Agent: Got it! Deposited 100 USDC into Balanced strategy. ✅"
+  },
+  "ActionModal": {
+    "depositTitle": "Deposit USDC",
+    "withdrawTitle": "Withdraw USDC",
+    "depositSubtitle": "Mint shares in Soroban vault",
+    "withdrawSubtitle": "Burn shares & withdraw USDC",
+    "amountLabel": "Amount (USDC)",
+    "decimalHelp": "Use a period for decimals. Do not enter digit grouping separators.",
+    "invalidAmount": "Enter an amount using digits and a period for decimals, without grouping separators.",
+    "amountOutOfRange": "Enter an amount from 1 USDC up to the available limit.",
+    "available": "Available",
+    "capRemaining": "Cap remaining",
+    "max": "MAX",
+    "exchangeRate": "Exchange Rate",
+    "estimatedShares": "Estimated Shares",
+    "networkFee": "Network Fee",
+    "signingWith": "Signing with Freighter…",
+    "confirmDeposit": "Confirm Deposit",
+    "confirmWithdraw": "Confirm Withdrawal",
+    "depositSuccess": "Deposit Successful!",
+    "withdrawSuccess": "Withdrawal Successful!",
+    "txHashLabel": "Transaction Hash:",
+    "confirmedIn": "Confirmed in ~3.8 seconds on Stellar",
+    "done": "Done"
+  },
+  "WalletConnect": {
+    "connect": "Connect Wallet",
+    "disconnect": "Disconnect",
+    "connected": "Connected",
+    "address": "Address"
+  },
+  "Footer": {
+    "brand": "NeuroWealth AI Vault",
+    "architecture": "Soroban Smart Contract Architecture",
+    "stellar": "Stellar Network",
+    "soroban": "Soroban SDK",
+    "freighter": "Freighter Wallet"
+  },
+  "LanguageSwitcher": {
+    "label": "Language"
+  },
+  "Onboarding": {
+    "skip": "Skip",
+    "next": "Next",
+    "finish": "Finish",
+    "step1Title": "Welcome to NeuroWealth",
+    "step1Body": "Your autonomous AI yield agent on Stellar. Connect your wallet to get started.",
+    "step2Title": "Deposit USDC",
+    "step2Body": "Deposit USDC and let the AI agent find the best yield strategies for you.",
+    "step3Title": "Earn Automatically",
+    "step3Body": "Your funds are deployed 24/7 across Blend and DEX liquidity pools."
+  },
+  "Validation": {
+    "amountRequired": "Amount is required.",
+    "amountMustBeNumber": "Amount must be a valid number.",
+    "amountMustBePositive": "Amount must be greater than zero.",
+    "amountBelowMinimum": "Minimum deposit is {min} USDC.",
+    "amountAboveMaximum": "Maximum deposit is {max} USDC.",
+    "amountExceedsBalance": "Amount exceeds your available balance of {balance} USDC.",
+    "strategyRequired": "Please select a yield strategy.",
+    "decimalInputHint": "Enter a decimal amount, e.g. 10.50. Values are rounded to 7 decimal places (stroops).",
+    "withdrawMinimum": "Minimum withdrawal is {min} USDC.",
+    "withdrawExceedsBalance": "Withdrawal amount exceeds your vault balance of {balance} USDC."
+  },
+  "WalletErrors": {
+    "notConnected": "Please connect your Freighter wallet to continue.",
+    "freighterRejected": "Transaction was cancelled. Please approve it in your Freighter wallet.",
+    "freighterUnavailable": "Freighter wallet extension is not installed. Please install it from freighter.app.",
+    "accountNotFound": "Wallet not found on the Stellar network. Make sure your account is funded.",
+    "insufficientXlm": "Insufficient XLM to cover the transaction fee. Please add XLM to your wallet.",
+    "networkMismatch": "Your Freighter wallet is connected to a different Stellar network. Please switch to Testnet.",
+    "signingFailed": "Transaction signing failed. Please try again.",
+    "simulationFailed": "Could not estimate transaction fees. The network may be busy — please try again.",
+    "transactionTimeout": "Transaction timed out. Your funds are safe — check the Stellar explorer for the latest status."
+  },
+  "ContractErrors": {
+    "amountTooSmall": "Minimum deposit is 1 USDC.",
+    "amountTooLarge": "Amount exceeds the maximum allowed per transaction.",
+    "userCapExceeded": "This deposit would exceed your personal deposit cap of 10,000 USDC.",
+    "tvlCapExceeded": "The vault has reached its total capacity. Please try again later.",
+    "insufficientBalance": "Insufficient balance to complete this withdrawal.",
+    "insufficientShares": "You do not have enough vault shares for this withdrawal.",
+    "vaultPaused": "The vault is temporarily paused for maintenance. Please try again later.",
+    "rateLimitExceeded": "Too many requests. Please wait a moment and try again.",
+    "unauthorized": "You are not authorised to perform this action.",
+    "unknown": "An unexpected error occurred. Please try again.",
+    "restoreRequired": "Archived contract data must be restored before this transaction can proceed.",
+    "restoreRejected": "Restore cancelled. Your original action was not submitted.",
+    "restoreSuccess": "Archived data restored. Proceeding with your transaction…"
+  },
+  "DepositPage": {
+    "title": "Deposit USDC",
+    "subtitle": "Deposit funds into the NeuroWealth smart contract vault to start earning automated DeFi yield.",
+    "badge": "Autonomous Yield Allocation",
+    "amountLabel": "Deposit Amount (USDC)",
+    "amountHint": "Minimum deposit: 1 USDC. Values are precise to 7 decimal places (1 USDC = 10,000,000 stroops).",
+    "strategyLegend": "Select Yield Strategy",
+    "estimatedShares": "Estimated Vault Shares:",
+    "networkFee": "Network Fee:",
+    "networkFeeValue": "~0.00001 XLM",
+    "submitButton": "Confirm Deposit",
+    "successTitle": "Deposit Confirmed!",
+    "successBody": "Successfully deposited {amount} USDC into the {strategy} yield strategy.",
+    "makeAnother": "Make Another Deposit"
+  },
+  "WithdrawPage": {
+    "title": "Withdraw USDC",
+    "subtitle": "Burn vault shares and withdraw USDC principal and accrued yield back to your wallet.",
+    "badge": "Instant Liquidity",
+    "availableBalance": "Available Vault Balance:",
+    "amountLabel": "Withdraw Amount (USDC)",
+    "amountHint": "USDC will be transferred to your connected Freighter wallet upon transaction confirmation.",
+    "maxButton": "MAX",
+    "sharesBurned": "Shares Burned:",
+    "protocolFee": "Protocol Fee:",
+    "protocolFeeValue": "0.00% (No exit fee)",
+    "submitButton": "Confirm Withdrawal",
+    "successTitle": "Withdrawal Processed!",
+    "successBody": "Successfully withdrew {amount} USDC directly to your Stellar wallet.",
+    "makeAnother": "Make Another Withdrawal"
   }
 }

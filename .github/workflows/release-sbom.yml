@@ -1,0 +1,66 @@
+name: Release SBOMs
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  sbom:
+    name: Build and publish release inventories
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Checkout the released revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Build deployable Node runtime images
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          docker build --pull -f agent/Dockerfile -t "neurowealth-agent:${RELEASE_SHA}" agent
+          docker build --pull -f packages/monitoring/Dockerfile -t "neurowealth-monitoring:${RELEASE_SHA}" .
+
+      - name: Generate lockfile inventory
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          syft-version: 1.54.1
+          output-file: ${{ runner.temp }}/sbom-source-${{ github.sha }}.cdx.json
+          upload-artifact: false
+          upload-release-assets: true
+
+      - name: Generate agent runtime image inventory
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: neurowealth-agent:${{ github.sha }}
+          format: cyclonedx-json
+          syft-version: 1.54.1
+          output-file: ${{ runner.temp }}/sbom-agent-${{ github.sha }}.cdx.json
+          upload-artifact: false
+          upload-release-assets: true
+
+      - name: Generate monitoring runtime image inventory
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: neurowealth-monitoring:${{ github.sha }}
+          format: cyclonedx-json
+          syft-version: 1.54.1
+          output-file: ${{ runner.temp }}/sbom-monitoring-${{ github.sha }}.cdx.json
+          upload-artifact: false
+          upload-release-assets: true
+
+      - name: Archive release SBOMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sboms-${{ github.sha }}
+          path: ${{ runner.temp }}/sbom-*.cdx.json
+          if-no-files-found: error
+          retention-days: 90

@@ -1,6 +1,6 @@
 {
   "name": "@neurowealth/vault-client",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Auto-generated typed bindings for the NeuroWealth Vault Soroban contract",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -12,10 +12,10 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^12.3.0",
+    "@stellar/stellar-sdk": "^17.4.0",
     "soroban-client": "^1.0.0"
   },
   "devDependencies": {
-    "typescript": "^5.0.0"
+    "typescript": "^7.0.2"
   }
 }

@@ -16,19 +16,34 @@
 
 import express from 'express';
 import { Pool } from 'pg';
-import { SorobanRpc } from '@stellar/stellar-sdk';
+import { rpc as SorobanRpc } from '@stellar/stellar-sdk';
 import { getPoolMetrics } from './db';
 import { openAiKeyManager } from './openAiKeyManager';
-import { lastRebalanceTimestamp, queueDepth } from './healthState';
+import { cacheRpcHealthProbe, getListenerHealth, lastRebalanceTimestamp, queueDepth } from './healthState';
 import logger from './logger';
 
 const router = express.Router();
 
 // ── Dependency references set at startup ─────────────────────────────────────
 let dbPool: Pool | null = null;
-let rpcServer: SorobanRpc.Server | null = null;
+let checkStellarRpc = createStellarRpcCheck(null);
 /** Optional Redis-compatible client (ioredis or node-redis). */
 let redisClient: { ping(): Promise<string> } | null = null;
+
+const defaultRequiredDependencies = process.env.NODE_ENV === 'production'
+  ? ['database', 'stellar_rpc']
+  : [];
+const requiredDependencies = new Set(
+  (process.env.HEALTH_REQUIRED_DEPENDENCIES ?? defaultRequiredDependencies.join(','))
+    .split(',')
+    .map((dependency) => dependency.trim())
+    .filter(Boolean),
+);
+
+function dependencyIsHealthy(name: string, status: string): boolean {
+  if (status === 'ok') return true;
+  return status === 'not_configured' && !requiredDependencies.has(name);
+}
 
 // ── Alert state ───────────────────────────────────────────────────────────────
 const ALERT_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
@@ -76,10 +91,10 @@ export function configureHealthChecks(
 ): void {
   if (poolOrOptions instanceof Pool) {
     dbPool = poolOrOptions;
-    rpcServer = server ?? null;
+    checkStellarRpc = createStellarRpcCheck(server ?? null);
   } else {
     dbPool = poolOrOptions.pool;
-    rpcServer = poolOrOptions.rpcServer;
+    checkStellarRpc = createStellarRpcCheck(poolOrOptions.rpcServer);
     redisClient = poolOrOptions.redis ?? null;
     onAlert = poolOrOptions.alertHandler ?? null;
   }
@@ -124,29 +139,33 @@ async function checkRedis(): Promise<{ status: string; latencyMs?: number }> {
   }
 }
 
-async function checkStellarRpc(): Promise<{
+interface RpcHealthResult {
   status: string;
   latestLedger?: number;
   latencyMs?: number;
-}> {
-  if (!rpcServer) return { status: 'not_configured' };
-  const start = Date.now();
-  try {
-    const ledger = await Promise.race([
-      rpcServer.getLatestLedger(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('RPC timeout')), 5_000),
-      ),
-    ]);
-    return {
-      status: 'ok',
-      latestLedger: ledger.sequence,
-      latencyMs: Date.now() - start,
-    };
-  } catch (err) {
-    logger.warn({ err }, 'Stellar RPC health check failed');
-    return { status: 'error' };
-  }
+}
+
+function createStellarRpcCheck(server: SorobanRpc.Server | null): () => Promise<RpcHealthResult> {
+  if (!server) return async () => ({ status: 'not_configured' });
+
+  return cacheRpcHealthProbe(async () => {
+    const start = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const ledger = await Promise.race([
+        server.getLatestLedger(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('RPC timeout')), 5_000);
+        }),
+      ]);
+      return { status: 'ok', latestLedger: ledger.sequence, latencyMs: Date.now() - start };
+    } catch (err) {
+      logger.warn({ err }, 'Stellar RPC health check failed');
+      return { status: 'error' };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  });
 }
 
 // ── Route handlers ────────────────────────────────────────────────────────────
@@ -174,20 +193,27 @@ router.get('/health', async (_req, res) => {
         : 'degraded';
 
   // Record alerts for critical checks
-  recordCheckResult('database', dbResult.status === 'ok' || dbResult.status === 'not_configured');
-  recordCheckResult('stellar_rpc', rpcResult.status === 'ok' || rpcResult.status === 'not_configured');
-  recordCheckResult('redis', redisResult.status === 'ok' || redisResult.status === 'not_configured');
+  recordCheckResult('database', dependencyIsHealthy('database', dbResult.status));
+  recordCheckResult('stellar_rpc', dependencyIsHealthy('stellar_rpc', rpcResult.status));
+  recordCheckResult('redis', dependencyIsHealthy('redis', redisResult.status));
 
+  const listener = getListenerHealth();
   const checks = {
     database: dbResult.status,
     redis: redisResult.status,
     stellar_rpc: rpcResult.status,
     openai_api_keys: openAiStatus,
+    event_listener_transport: listener.transport,
+    event_listener_processing: listener.processing,
   };
 
-  const isHealthy = Object.values(checks).every(
-    (s) => s === 'ok' || s === 'not_configured',
-  );
+  const isHealthy =
+    dependencyIsHealthy('database', dbResult.status) &&
+    dependencyIsHealthy('redis', redisResult.status) &&
+    dependencyIsHealthy('stellar_rpc', rpcResult.status) &&
+    listener.transport !== 'error' &&
+    listener.processing !== 'error' &&
+    (openAiStatus === 'ok' || openAiStatus === 'not_configured');
 
   res.status(isHealthy ? 200 : 503).json({
     status: isHealthy ? 'ok' : 'degraded',
@@ -212,7 +238,6 @@ router.get('/health', async (_req, res) => {
       openAiKeys: {
         totalConfigured: openAiKeyManager.keyCount,
         healthyCount: healthyKeysCount,
-        keys: keyHealth,
       },
     },
     uptime: process.uptime(),
@@ -224,24 +249,28 @@ router.get('/health', async (_req, res) => {
  * GET /health/ready
  *
  * Kubernetes readiness probe.
- * Returns 200 when every *critical* dependency (DB, Stellar RPC) is reachable.
- * Returns 503 when any critical dependency is down so the pod is removed from
- * the load-balancer until it recovers.
+ * Returns 503 when any configured dependency is down. In production, DB,
+ * Redis, and Stellar RPC are required by default; local deployments may leave
+ * optional dependencies unconfigured. Override the policy with
+ * HEALTH_REQUIRED_DEPENDENCIES (comma-separated dependency names).
  */
 router.get('/health/ready', async (_req, res) => {
-  const [dbResult, rpcResult] = await Promise.all([
+  const [dbResult, redisResult, rpcResult] = await Promise.all([
     checkDatabase(),
+    checkRedis(),
     checkStellarRpc(),
   ]);
 
-  const dbOk = dbResult.status === 'ok' || dbResult.status === 'not_configured';
-  const rpcOk = rpcResult.status === 'ok' || rpcResult.status === 'not_configured';
-  const ready = dbOk && rpcOk;
+  const databaseReady = dependencyIsHealthy('database', dbResult.status);
+  const redisReady = dependencyIsHealthy('redis', redisResult.status);
+  const stellarRpcReady = dependencyIsHealthy('stellar_rpc', rpcResult.status);
+  const ready = databaseReady && redisReady && stellarRpcReady;
 
   res.status(ready ? 200 : 503).json({
     ready,
     checks: {
       database: dbResult.status,
+      redis: redisResult.status,
       stellar_rpc: rpcResult.status,
     },
     timestamp: new Date().toISOString(),

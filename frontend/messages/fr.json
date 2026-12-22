@@ -1,8 +1,192 @@
 {
+  "VaultMetadata": {
+    "deposit": "Déposer des USDC",
+    "dashboard": "Tableau de bord du coffre",
+    "withdraw": "Retirer des USDC"
+  },
   "Index": {
     "title": "NeuroWealth | Plateforme de rendement DeFi alimentée par l'IA",
-    "description": "Agent d'investissement autonome gérant des stratégies de rendement par contrats intelligents.",
+    "description": "Agent d'investissement IA autonome gérant des stratégies de rendement sur contrats intelligents.",
     "getStarted": "Commencer",
     "language": "Langue"
+  },
+  "Header": {
+    "tagline": "Rendement DeFi autonome sur Stellar",
+    "nav": {
+      "dashboard": "Tableau de bord",
+      "strategies": "Stratégies",
+      "transactions": "Transactions",
+      "whatsapp": "Bot WhatsApp"
+    }
+  },
+  "Hero": {
+    "badge": "Moteur de rendement autonome alimenté par l'IA"
+  },
+  "BalanceCard": {
+    "title": "Valeur totale du portefeuille",
+    "protected": "Protégé par Soroban Vault",
+    "usdLabel": "USD",
+    "rateLabel": "Taux",
+    "deposit": "Déposer",
+    "withdraw": "Retirer"
+  },
+  "EarningsCard": {
+    "title": "Gains de rendement",
+    "autoCompounded": "Auto-composé",
+    "yieldNote": "Rendement généré de manière autonome par la stratégie de l'agent IA",
+    "today": "Aujourd'hui",
+    "week": "7 jours",
+    "month": "30 jours"
+  },
+  "StrategyBadge": {
+    "title": "Stratégie actuelle",
+    "apyLabel": "APY net",
+    "weeklyGain": "+0,4% cette semaine",
+    "optimiseQuestion": "Vous souhaitez optimiser le risque ?",
+    "conservative": "Conservateur",
+    "balanced": "Équilibré",
+    "growth": "Croissance",
+    "descriptions": {
+      "conservative": "Prêts en stablecoins sur Blend (Faible risque)",
+      "balanced": "Mix optimal prêts + liquidité DEX (Recommandé)",
+      "growth": "Déploiement multi-protocole DEX LP (Rendement élevé)"
+    }
+  },
+  "TransactionHistory": {
+    "title": "Historique des transactions",
+    "noTransactions": "Aucune transaction pour l'instant",
+    "deposit": "Dépôt",
+    "withdraw": "Retrait",
+    "rebalance": "Rééquilibrage",
+    "harvest": "Récolte"
+  },
+  "WhatsAppCard": {
+    "title": "Intégration WhatsApp",
+    "live": "Bot en direct",
+    "heading": "Interagissez via WhatsApp",
+    "description": "Pas besoin de navigateur ni de portefeuille ! Envoyez simplement un message à notre bot Twilio pour vérifier avec OTP, consulter votre solde, déposer ou retirer.",
+    "webhookLabel": "URL du webhook :",
+    "demoUser": "Utilisateur : déposer 100 USDC",
+    "demoAgent": "Agent : Reçu ! 100 USDC déposés dans la stratégie Équilibrée. ✅"
+  },
+  "ActionModal": {
+    "depositTitle": "Déposer des USDC",
+    "withdrawTitle": "Retirer des USDC",
+    "depositSubtitle": "Frapper des parts dans le vault Soroban",
+    "withdrawSubtitle": "Brûler des parts et retirer des USDC",
+    "amountLabel": "Montant (USDC)",
+    "decimalHelp": "Utilisez un point pour les décimales. N’ajoutez pas de séparateur de milliers.",
+    "invalidAmount": "Saisissez un montant avec des chiffres et un point décimal, sans séparateur de milliers.",
+    "amountOutOfRange": "Saisissez un montant entre 1 USDC et la limite disponible.",
+    "available": "Disponible",
+    "capRemaining": "Plafond restant",
+    "max": "MAX",
+    "exchangeRate": "Taux de change",
+    "estimatedShares": "Parts estimées",
+    "networkFee": "Frais réseau",
+    "signingWith": "Signature avec Freighter…",
+    "confirmDeposit": "Confirmer le dépôt",
+    "confirmWithdraw": "Confirmer le retrait",
+    "depositSuccess": "Dépôt réussi !",
+    "withdrawSuccess": "Retrait réussi !",
+    "txHashLabel": "Hash de transaction :",
+    "confirmedIn": "Confirmé en ~3,8 secondes sur Stellar",
+    "done": "Terminé"
+  },
+  "WalletConnect": {
+    "connect": "Connecter le portefeuille",
+    "disconnect": "Déconnecter",
+    "connected": "Connecté",
+    "address": "Adresse"
+  },
+  "Footer": {
+    "brand": "NeuroWealth AI Vault",
+    "architecture": "Architecture de contrats intelligents Soroban",
+    "stellar": "Réseau Stellar",
+    "soroban": "SDK Soroban",
+    "freighter": "Portefeuille Freighter"
+  },
+  "LanguageSwitcher": {
+    "label": "Langue"
+  },
+  "Onboarding": {
+    "skip": "Ignorer",
+    "next": "Suivant",
+    "finish": "Terminer",
+    "step1Title": "Bienvenue sur NeuroWealth",
+    "step1Body": "Votre agent de rendement IA autonome sur Stellar. Connectez votre portefeuille pour commencer.",
+    "step2Title": "Déposez des USDC",
+    "step2Body": "Déposez des USDC et laissez l'agent IA trouver les meilleures stratégies de rendement.",
+    "step3Title": "Gagnez automatiquement",
+    "step3Body": "Vos fonds sont déployés 24h/24 dans Blend et les pools de liquidité DEX."
+  },
+  "Validation": {
+    "amountRequired": "Le montant est requis.",
+    "amountMustBeNumber": "Le montant doit être un nombre valide.",
+    "amountMustBePositive": "Le montant doit être supérieur à zéro.",
+    "amountBelowMinimum": "Le dépôt minimum est de {min} USDC.",
+    "amountAboveMaximum": "Le dépôt maximum est de {max} USDC.",
+    "amountExceedsBalance": "Le montant dépasse votre solde disponible de {balance} USDC.",
+    "strategyRequired": "Veuillez sélectionner une stratégie de rendement.",
+    "decimalInputHint": "Saisissez un montant décimal, ex. 10,50. Les valeurs sont arrondies à 7 décimales (stroops).",
+    "withdrawMinimum": "Le retrait minimum est de {min} USDC.",
+    "withdrawExceedsBalance": "Le montant du retrait dépasse votre solde vault de {balance} USDC."
+  },
+  "WalletErrors": {
+    "notConnected": "Veuillez connecter votre portefeuille Freighter pour continuer.",
+    "freighterRejected": "La transaction a été annulée. Veuillez l'approuver dans votre portefeuille Freighter.",
+    "freighterUnavailable": "L'extension Freighter n'est pas installée. Installez-la depuis freighter.app.",
+    "accountNotFound": "Portefeuille introuvable sur le réseau Stellar. Assurez-vous que votre compte est financé.",
+    "insufficientXlm": "XLM insuffisant pour couvrir les frais de transaction. Ajoutez des XLM à votre portefeuille.",
+    "networkMismatch": "Votre portefeuille Freighter est connecté à un autre réseau Stellar. Veuillez passer au Testnet.",
+    "signingFailed": "La signature de la transaction a échoué. Veuillez réessayer.",
+    "simulationFailed": "Impossible d'estimer les frais de transaction. Le réseau est peut-être occupé — réessayez.",
+    "transactionTimeout": "La transaction a expiré. Vos fonds sont en sécurité — vérifiez l'explorateur Stellar."
+  },
+  "ContractErrors": {
+    "amountTooSmall": "Le dépôt minimum est de 1 USDC.",
+    "amountTooLarge": "Le montant dépasse le maximum autorisé par transaction.",
+    "userCapExceeded": "Ce dépôt dépasserait votre plafond personnel de 10 000 USDC.",
+    "tvlCapExceeded": "Le vault a atteint sa capacité totale. Veuillez réessayer ultérieurement.",
+    "insufficientBalance": "Solde insuffisant pour effectuer ce retrait.",
+    "insufficientShares": "Vous ne possédez pas assez de parts du vault pour ce retrait.",
+    "vaultPaused": "Le vault est temporairement suspendu pour maintenance. Veuillez réessayer ultérieurement.",
+    "rateLimitExceeded": "Trop de requêtes. Veuillez patienter un moment et réessayer.",
+    "unauthorized": "Vous n'êtes pas autorisé à effectuer cette action.",
+    "unknown": "Une erreur inattendue s'est produite. Veuillez réessayer.",
+    "restoreRequired": "Les données contractuelles archivées doivent être restaurées avant de procéder à cette transaction.",
+    "restoreRejected": "Restauration annulée. Votre action initiale n'a pas été soumise.",
+    "restoreSuccess": "Données archivées restaurées. Poursuite de votre transaction…"
+  },
+  "DepositPage": {
+    "title": "Déposer des USDC",
+    "subtitle": "Déposez des fonds dans le vault du contrat intelligent NeuroWealth pour commencer à générer du rendement DeFi automatisé.",
+    "badge": "Allocation de rendement autonome",
+    "amountLabel": "Montant du dépôt (USDC)",
+    "amountHint": "Dépôt minimum : 1 USDC. Les valeurs sont précises à 7 décimales (1 USDC = 10 000 000 stroops).",
+    "strategyLegend": "Sélectionner une stratégie de rendement",
+    "estimatedShares": "Parts du vault estimées :",
+    "networkFee": "Frais réseau :",
+    "networkFeeValue": "~0,00001 XLM",
+    "submitButton": "Confirmer le dépôt",
+    "successTitle": "Dépôt confirmé !",
+    "successBody": "{amount} USDC déposés avec succès dans la stratégie {strategy}.",
+    "makeAnother": "Effectuer un autre dépôt"
+  },
+  "WithdrawPage": {
+    "title": "Retirer des USDC",
+    "subtitle": "Brûlez des parts du vault et retirez le capital USDC et le rendement accumulé vers votre portefeuille.",
+    "badge": "Liquidité instantanée",
+    "availableBalance": "Solde vault disponible :",
+    "amountLabel": "Montant du retrait (USDC)",
+    "amountHint": "Les USDC seront transférés vers votre portefeuille Freighter connecté après confirmation.",
+    "maxButton": "MAX",
+    "sharesBurned": "Parts brûlées :",
+    "protocolFee": "Frais de protocole :",
+    "protocolFeeValue": "0,00 % (aucuns frais de sortie)",
+    "submitButton": "Confirmer le retrait",
+    "successTitle": "Retrait traité !",
+    "successBody": "{amount} USDC retirés avec succès vers votre portefeuille Stellar.",
+    "makeAnother": "Effectuer un autre retrait"
   }
 }

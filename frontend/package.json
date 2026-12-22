@@ -4,29 +4,32 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "node scripts/validate-learn-charts.mjs && next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@stellar/freighter-api": "^2.0.0",
+    "@neurowealth/vault-client": "file:../packages/vault-client",
+    "@stellar/freighter-api": "^6.0.1",
     "@stellar/stellar-sdk": "^13.0.0",
     "clsx": "^2.1.1",
-    "lucide-react": "^0.378.0",
-    "next": "^15.0.0",
-    "next-intl": "^4.13.7",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "recharts": "^2.12.7",
-    "tailwind-merge": "^2.3.0"
+    "lucide-react": "^1.61.0",
+    "next": "^16.4.2",
+    "next-intl": "^4.15.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.0",
+    "tailwind-merge": "^3.7.0"
   },
   "devDependencies": {
-    "@types/node": "^20.12.7",
-    "@types/react": "^18.3.1",
-    "@types/react-dom": "^18.3.0",
-    "autoprefixer": "^10.4.19",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.7.0",
+    "@playwright/test": "^1.65.1",
     "husky": "^9.0.0",
-    "postcss": "^8.4.38",
+    "postcss": "^8.5.33",
     "tailwindcss": "^3.4.3",
     "typescript": "^5.4.5"
   }

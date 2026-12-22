@@ -133,6 +133,22 @@ pub struct RebalanceEvent {
 - Frontend displays current strategy allocation
 - Indexers monitor strategy changes for risk analysis
 
+### 4b. RebalancedEvent
+**Topic:** `"rebal"` (`TOPIC_REBALANCED`)
+
+Emitted once after each completed `rebalance` call, including successful no-op
+routes. An incomplete protocol exit emits `RebalanceFailedEvent` and returns
+before this event.
+
+```rust
+pub struct RebalancedEvent {
+    pub from: Symbol,    // Protocol held before the call
+    pub to: Symbol,      // Requested destination protocol
+    pub amount: i128,    // Amount moved during the rebalance
+    pub min_out: i128,   // Minimum accepted output for each protocol leg
+}
+```
+
 ### 4a. ProtocolChangedEvent
 **Topic:** `"proto_chg"` (`TOPIC_PROTOCOL_CHANGED`)
 
@@ -734,11 +750,100 @@ Tests will fail if:
 ## Version Compatibility
 
 Event schemas are versioned to ensure backward compatibility:
-- Adding new fields to existing events is allowed
-- Removing fields requires a major version bump
-- Changing field types requires a major version bump
+- Adding an optional field is compatible only when existing consumers ignore
+  unknown fields; update this document and generated clients before emitting it.
+- Removing or renaming a field, changing its type or meaning, changing topic
+  order, or changing a topic's type is breaking. Add a new event topic/schema
+  version and keep the old event decodable during a migration.
+- The current emitted event schema is **v1**. The version is a repository
+  compatibility contract; the current on-chain payload does not contain a
+  separate `schema_version` field.
 
-Current event schema version: **v1**
+## Decoding, pagination, and checkpoint recovery
+
+Soroban RPC returns `topic` and `value` as base64 XDR `ScVal` values. Decode
+them with the Stellar SDK before comparing symbols or reading payload fields.
+For example, a `DepositEvent` uses topic 0 `Symbol("deposit")`, topic 1 the
+indexed user `Address`, and an event value containing `user`, `amount`, and
+`shares`. Both integer amounts are raw contract units; see
+[`docs/MONETARY_UNITS.md`](docs/MONETARY_UNITS.md).
+
+```ts
+import { scValToNative, xdr } from '@stellar/stellar-sdk';
+
+function decodeVaultEvent(event: {
+  id: string;
+  ledger: number;
+  txHash: string;
+  topic: xdr.ScVal[];
+  value: xdr.ScVal;
+}) {
+  const topics = event.topic.map((topic) => scValToNative(topic));
+  const payload = scValToNative(event.value);
+  return {
+    id: event.id,             // idempotency key; do not key only by ledger
+    ledger: event.ledger,
+    txHash: event.txHash,
+    topics,
+    payload,
+  };
+}
+```
+
+### Backfill procedure
+
+1. Stop the current listener before running a repair so normal ingestion and
+   backfill do not race.
+2. Read the target network's RPC `getHealth` response and record its
+   `oldestLedger` and `latestLedger`. Confirm `VAULT_CONTRACT_ID` belongs to the
+   same network as `SOROBAN_RPC_URL`.
+3. Pick the first missing ledger as `startLedger` (inclusive) and a fixed
+   `endLedger` (exclusive). Query `getEvents` for the vault contract with a
+   page limit no greater than 10,000. Persist each decoded event and its
+   checkpoint atomically; use the event `id` as the deduplication key.
+4. For each additional page, pass the last returned event's opaque `cursor`
+   under `pagination.cursor` and omit `startLedger` and `endLedger`. Continue
+   until the fixed window has been consumed. Keep the RPC response cursor with
+   the checkpoint; do not synthesize one from ledger numbers.
+5. Verify no gaps between the requested ledger window and persisted rows, then
+   restart the service and reconcile current contract state against the
+   indexed events.
+
+Example first page (use the actual endpoint, network, ledger range, and contract
+ID; this example does not contain credentials):
+
+```sh
+curl -fsS "$SOROBAN_RPC_URL" \
+  -H 'Content-Type: application/json' \
+  --data-binary @- <<JSON
+{
+    "jsonrpc":"2.0","id":1,"method":"getEvents",
+    "params":{
+      "startLedger":1000000,"endLedger":1000100,
+      "filters":[{"type":"contract","contractIds":["${VAULT_CONTRACT_ID}"]}],
+      "pagination":{"limit":1000},"xdrFormat":"base64"
+    }
+}
+JSON
+```
+
+### Current listener limitations
+
+`agent/src/eventListener.ts` starts at the latest ledger when the process starts,
+polls every five seconds, requests at most 100 events, and stores event rows
+with `ON CONFLICT DO NOTHING`. It does not persist or restore a ledger/cursor
+checkpoint, does not paginate, and does not expose a backfill command. A restart
+therefore does **not** replay downtime. Use the manual backfill procedure above
+before resuming normal ingestion. The table insert is only idempotent if the
+database schema enforces uniqueness for `event_id`; verify that constraint in
+the deployment migration before relying on it.
+
+RPC history is bounded. If the first missing ledger is older than
+`oldestLedger`, do not silently jump to the oldest retained ledger: use an
+archive RPC provider or the team's verified event archive, record the gap, and
+reconcile against contract state. A cursor is an opaque RPC token and should
+only be resumed against the same network, contract filter, and fixed query
+window.
 
 ## Keeping This Document in Sync
 
@@ -760,6 +865,23 @@ When adding an event or a field:
   the `(TOPIC_*)` annotation next to the literal symbol.
 - If the event publishes indexed topics beyond position 0, add a topic-tuple
   table like the ones under `DepositEvent` and `WithdrawEvent`.
+
+## Ingestion checkpoint and recovery
+
+The agent listener polls the configured Soroban RPC every five seconds and
+pages event responses in batches of 1,000. Its current ledger checkpoint and
+Prometheus checkpoint-age metric are process-local: a process restart starts
+at the latest ledger and does not restore the prior ledger from the database.
+That means HTTP health can be green while an earlier outage has left an
+unreconciled event gap. Use the alert and recovery steps in
+[`docs/runbooks/event-ingestion.md`](docs/runbooks/event-ingestion.md).
+
+Before backfilling, inspect RPC `getHealth` for the retained ledger range, then
+query `getEvents` with a contract filter. Persist each event idempotently by
+`event.id`; for continuation pages use the last event's opaque `cursor` in
+`pagination.cursor` and omit `startLedger`/`endLedger`. If the gap predates RPC
+retention, use an approved archive source and record any unrecoverable range.
+The listener does not provide a repair CLI or durable checkpoint store today.
 
 ## Multi-Protocol Allocation Events (Phase 2)
 
@@ -855,4 +977,97 @@ pub struct RateLimitExceededEvent {
 Correlate the event with the failed transaction's contract error because the
 over-limit operation is reverted and event visibility for a failed transaction
 depends on the ledger/RPC surface.
+
+---
+
+## Event Provenance & Ledger Traceability
+
+To maintain a secure, immutable audit trail, indexers and monitoring daemons must be able to trace every recorded event back to its authoritative ledger origin.
+
+### 1. Provenance Metadata Retention
+
+When Soroban smart contracts emit events via `env.events().publish(topics, payload)`, the underlying Stellar network encapsulates each event within the block's transaction metadata. Indexers (such as `agent/src/eventListener.ts` and `packages/vault-client/src/event-listener.ts`) must retain the following provenance fields in relational databases (e.g. `events` or `transactions` tables):
+
+| Provenance Field | Type | Description | Source / Extraction |
+|---|---|---|---|
+| `contract_id` | `String` (56 chars, `C...`) | The Stellar contract address that emitted the event. | `event.contractId` from Soroban RPC `getEvents`. Guarantees events originate from the verified vault instance. |
+| `ledger` | `Number` / `u32` | The ledger sequence number (block height) in which the event was confirmed. | `event.ledger` from Soroban RPC. Represents the chronological consensus height. |
+| `ledger_closed_at` | `String` (ISO-8601 UTC) | The consensus close time of the ledger containing the event. | `event.ledgerClosedAt` from Soroban RPC. |
+| `tx_hash` | `String` (64-char hex) | The transaction hash of the transaction envelope containing this contract invocation. | `event.txHash` from Soroban RPC. Enables linking to Horizon transaction details and fee records. |
+| `event_id` | `String` | Unique, monotonically increasing composite cursor assigned by the network. | Formatted by Soroban RPC as `<ledger_sequence>-<tx_index>-<event_index>` (e.g., `0000000001042580-0000000001-0000000000`). |
+| `topics` | `Array<string>` | Decoded event topics identifying the event type and indexed keys. | `event.topic`, where topic[0] is the short symbol (e.g. `"deposit"`) and topic[1] is the optional indexed `Address`. |
+| `payload` | `JSON` / `ScVal` | Decoded payload struct matching the contract definitions in this document. | Decoded from `event.value` XDR ScVal. |
+
+### 2. Validating a Sample Event Record
+
+Consider the following sample event record stored by an indexer database:
+
+```json
+{
+  "event_id": "0000000001042580-0000000001-0000000000",
+  "contract_id": "CA3D5KRYMCM5J77435K5FND244W355Z3PVJ6LNVV252W4KKYNVVNQAAA",
+  "ledger": 1042580,
+  "ledger_closed_at": "2026-11-22T19:30:00Z",
+  "tx_hash": "a4f89d3c1b65e94b2323e20ef22f36113b288c3a9f5d130327f272c765798a65",
+  "topic": ["deposit", "GDQP2KPQGKIHYJGXNUIYOMHARUARCA7DJT5FO2FFOOKY3IFDXAINXKZM"],
+  "payload": {
+    "user": "GDQP2KPQGKIHYJGXNUIYOMHARUARCA7DJT5FO2FFOOKY3IFDXAINXKZM",
+    "amount": "1000000000",
+    "shares": "1000000000"
+  }
+}
+```
+
+To validate that this recorded event is authentic and matches the Stellar ledger source of truth, follow this verification procedure:
+
+#### Step 1: Validate Transaction Inclusion via Horizon or Soroban RPC
+
+Query the transaction by its `tx_hash`:
+
+```bash
+# Using Horizon RPC
+curl -s "https://horizon-testnet.stellar.org/transactions/a4f89d3c1b65e94b2323e20ef22f36113b288c3a9f5d130327f272c765798a65" | jq '{ successful: .successful, ledger: .ledger_attr, created_at: .created_at }'
+```
+
+**Verification checks**:
+- `successful` must be `true`.
+- `ledger_attr` must equal `1042580` (matching the indexed `ledger`).
+- `created_at` matches `ledger_closed_at`.
+
+#### Step 2: Query On-Chain Contract Events at Ledger Height
+
+Query the Soroban RPC `getEvents` endpoint filtered by the recorded `ledger` and `contract_id`:
+
+```bash
+curl -X POST "https://soroban-testnet.stellar.org" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "getEvents",
+    "params": {
+      "startLedger": 1042580,
+      "filters": [
+        {
+          "type": "contract",
+          "contractIds": ["CA3D5KRYMCM5J77435K5FND244W355Z3PVJ6LNVV252W4KKYNVVNQAAA"]
+        }
+      ]
+    }
+  }'
+```
+
+#### Step 3: Verify Cryptographic and Structural Match
+
+From the returned JSON-RPC events array:
+1. Locate the event with `txHash: "a4f89d3c1b65e94b2323e20ef22f36113b288c3a9f5d130327f272c765798a65"`.
+2. Verify `id` matches `0000000001042580-0000000001-0000000000`.
+3. Decode the returned `topic` and `value` ScVal XDR and compare against the indexed payload:
+   - Topic[0] is `Symbol("deposit")`.
+   - Topic[1] is `Address("GDQP...XKZM")`.
+   - Value struct matches `DepositEvent { user: "GDQP...XKZM", amount: 1000000000, shares: 1000000000 }`.
+4. Ensure `inSuccessfulContractCall` is `true`.
+
+If all assertions hold, the record is authenticated and proven traceable to the canonical Stellar ledger.
+
 

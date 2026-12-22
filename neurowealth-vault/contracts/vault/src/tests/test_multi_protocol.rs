@@ -16,7 +16,7 @@
 extern crate std;
 
 use super::utils::*;
-use soroban_sdk::{symbol_short, testutils::Address as _, Address, Env};
+use soroban_sdk::{symbol_short, testutils::Address as _, testutils::Ledger, Address, Env, Error};
 
 const BPS: u32 = 10_000;
 
@@ -62,6 +62,26 @@ fn setup_multi_funded(
 // ===========================================================================
 // MIGRATION PATH
 // ===========================================================================
+
+#[test]
+fn test_allocation_getters_before_pool_configuration() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (vault_id, _agent, _owner, _token) = setup_vault_with_token(&env);
+    let client = NeuroWealthVaultClient::new(&env, &vault_id);
+
+    assert_eq!(client.get_current_protocol(), symbol_short!("none"));
+    assert_eq!(client.get_blend_pool(), None);
+    assert_eq!(client.get_dex_pool(), None);
+    assert!(!client.is_multi_protocol_enabled());
+    assert_eq!(client.get_allocation(), (0, 0));
+    assert_eq!(client.get_idle_balance(), 0);
+    assert_eq!(client.get_deployed_assets(), 0);
+    assert_eq!(client.get_asset_breakdown(), (0, 0));
+    assert_eq!(client.get_protocol_breakdown(), (0, 0));
+    assert_eq!(client.get_deployed_to_blend(), 0);
+    assert_eq!(client.get_deployed_to_dex(), 0);
+}
 
 #[test]
 fn test_multi_protocol_disabled_by_default() {
@@ -346,6 +366,47 @@ fn test_withdrawal_pulls_from_both_protocols_proportionally() {
 }
 
 #[test]
+fn test_withdrawal_obligation_survives_reallocation_and_cannot_settle_twice() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let amount = 100_000_000_i128;
+    let (_vault_id, client, usdc, _blend, _dex, user) = setup_multi_funded(&env, amount);
+    let token = TestTokenClient::new(&env, &usdc);
+
+    client.rebalance_multi(&6_000, &4_000, &0_i128);
+    client.withdraw(&user, &20_000_000_i128);
+
+    let shares_after_partial = client.get_shares(&user);
+    let assets_after_partial = client.get_total_assets();
+    assert_eq!(token.balance(&user), 20_000_000_i128);
+    assert_eq!(shares_after_partial, 80_000_000_i128);
+    assert_eq!(assets_after_partial, 80_000_000_i128);
+
+    client.rebalance_multi(&4_000, &6_000, &0_i128);
+    assert_eq!(
+        client.get_shares(&user),
+        shares_after_partial,
+        "reallocation must not consume a user's remaining withdrawal claim"
+    );
+    assert_eq!(
+        client.get_total_assets(),
+        assets_after_partial,
+        "strategy changes must preserve the assets backing remaining shares"
+    );
+
+    let returned = client.withdraw_all(&user);
+    assert_eq!(returned, 80_000_000_i128);
+    assert_eq!(token.balance(&user), amount);
+    assert_eq!(client.get_shares(&user), 0);
+    assert_eq!(client.get_total_assets(), 0);
+    assert!(
+        client.try_withdraw(&user, &1_i128).is_err(),
+        "a settled withdrawal cannot be paid again after all shares are burned"
+    );
+    assert_eq!(token.balance(&user), amount);
+}
+
+#[test]
 fn test_withdraw_all_exits_both_protocols() {
     let env = Env::default();
     env.mock_all_auths();
@@ -579,4 +640,42 @@ fn test_solvency_invariant_holds_across_multi_protocol_cycle() {
     // Everything is still redeemable.
     let returned = client.withdraw_all(&user);
     assert_eq!(returned, amount);
+}
+
+#[test]
+fn test_single_and_multi_rebalance_share_ledger_cooldown_boundaries() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let start_ledger = 100;
+    let cooldown = 5;
+    let amount = 100_000_000;
+    env.ledger().set_sequence_number(start_ledger);
+
+    let (single_id, _agent, _owner, usdc, _blend, _dex) = setup_multi(&env);
+    let single = NeuroWealthVaultClient::new(&env, &single_id);
+    let user = Address::generate(&env);
+    mint_and_deposit(&env, &single, &usdc, &user, amount);
+    let (_multi_id, multi, _usdc, _blend, _dex, _user) = setup_multi_funded(&env, amount);
+    single.set_rebalance_cooldown(&cooldown);
+    multi.set_rebalance_cooldown(&cooldown);
+
+    let rebalance_single = || single.try_rebalance(&symbol_short!("blend"), &800, &0);
+    let rebalance_multi = || multi.try_rebalance_multi(&6_000, &4_000, &0);
+    let cooldown_error = Error::from_contract_error(crate::VaultError::RebalanceCooldownActive as u32);
+
+    for (offset, expected, last_success) in [
+        (0, Ok(Ok(())), start_ledger),
+        (0, Err(Ok(cooldown_error)), start_ledger),
+        (cooldown - 1, Err(Ok(cooldown_error)), start_ledger),
+        (cooldown, Ok(Ok(())), start_ledger + cooldown),
+        (cooldown, Err(Ok(cooldown_error)), start_ledger + cooldown),
+    ] {
+        env.ledger().set_sequence_number(start_ledger + offset);
+        let single_result = rebalance_single();
+        let multi_result = rebalance_multi();
+        assert_eq!(single_result, expected, "single protocol at offset {offset}");
+        assert_eq!(multi_result, expected, "multi protocol at offset {offset}");
+        assert_eq!(single.get_last_rebalance_ledger(), last_success);
+        assert_eq!(multi.get_last_rebalance_ledger(), last_success);
+    }
 }

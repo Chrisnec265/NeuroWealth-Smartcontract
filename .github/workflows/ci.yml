@@ -30,87 +30,94 @@ jobs:
       contents: read
     steps:
       - name: Checkout (full history)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Run gitleaks
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
 
   ci-matrix:
     name: CI Matrix
+    needs: changes
+    if: needs.changes.outputs.matrix != '{"include":[]}'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: "Format Check"
-            step: "fmt"
-            working_directory: "neurowealth-vault"
-          - name: "Clippy Lint"
-            step: "clippy"
-            working_directory: "neurowealth-vault"
-          - name: "Tests"
-            step: "test"
-            working_directory: "neurowealth-vault"
-          - name: "Documentation Check"
-            step: "doc"
-            working_directory: "neurowealth-vault"
-          - name: "Vault Client Typecheck"
-            step: "vault-client-typecheck"
-            working_directory: "packages/vault-client"
-          - name: "Vault UI Accessibility & Notifications"
-            step: "vault-ui-test"
-            working_directory: "packages/vault-ui"
-          - name: "Frontend Lint"
-            step: "frontend-lint"
-            working_directory: "frontend"
-          - name: "Build WASM"
-            step: "build-wasm"
-            working_directory: "neurowealth-vault"
-          - name: "No Bare Panic Check"
-            step: "no-bare-panic"
-            working_directory: "."
-          - name: "Stale-State Audit Check"
-            step: "stale-state-audit"
-            working_directory: "."
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Read Stellar CLI version
+        if: matrix.step == 'build-wasm'
         id: cli-version
         run: |
           VERSION=$(cat .stellar-version | tr -d '[:space:]')
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain with components
+        if: matrix.working_directory == 'neurowealth-vault'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: neurowealth-vault
+      - name: Compute target-specific Rust cache key
+        id: rust-cache-key
+        if: matrix.step == 'build-wasm' || matrix.step == 'test' || matrix.step == 'clippy' || matrix.step == 'doc'
+        working-directory: neurowealth-vault
+        env:
+          CACHE_OS: ${{ runner.os }}
+          CACHE_ARCH: ${{ runner.arch }}
+          BUILD_STEP: ${{ matrix.step }}
+          SOURCE_HASH: ${{ hashFiles('neurowealth-vault/**/Cargo.lock', 'neurowealth-vault/**/Cargo.toml', 'neurowealth-vault/rust-toolchain.toml') }}
+        run: |
+          rustc_metadata="$(rustc -vV)"
+          cargo_version="$(cargo -V)"
+          host_target="$(sed -n 's/^host: //p' <<< "$rustc_metadata")"
+          wasm_target=wasm32-unknown-unknown
+          [[ -n "$host_target" && -n "$SOURCE_HASH" ]]
+          toolchain_hash="$(printf '%s\n' "$rustc_metadata" "$cargo_version" | sha256sum | cut -d' ' -f1)"
 
-      - name: Cache cargo registry and tooling
+          cache_key() {
+            printf 'rust-v1-%s-%s-%s-%s-%s-%s' \
+              "$CACHE_OS" "$CACHE_ARCH" "$1" "$2" "$toolchain_hash" "$SOURCE_HASH"
+          }
+
+          # Compare both targets under the same workload and toolchain so
+          # the check catches accidental removal of the target from the key.
+          if [[ "$(cache_key test "$host_target")" == "$(cache_key test "$wasm_target")" ]]; then
+            echo "::error::Native and WASM Rust cache keys must differ"
+            exit 1
+          fi
+
+          target="$host_target"
+          if [[ "$BUILD_STEP" == build-wasm ]]; then
+            target="$wasm_target"
+          fi
+          echo "key=$(cache_key "$BUILD_STEP" "$target")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust build artifacts
+        if: steps.rust-cache-key.outputs.key != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/neurowealth-target
+          key: ${{ steps.rust-cache-key.outputs.key }}
+
+      - name: Cache Cargo dependency downloads
+        if: steps.rust-cache-key.outputs.key != ''
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            ~/.local/bin/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-downloads-${{ hashFiles('neurowealth-vault/**/Cargo.lock') }}
 
       - name: Install Stellar CLI
         if: matrix.step == 'build-wasm'
@@ -131,8 +138,20 @@ jobs:
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/neurowealth-target
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+
+          # The subshell preserves a failing command's exit status while
+          # recording its elapsed time before the matrix step exits.
+          record_duration() (
+            local label="$1"
+            shift
+            local started=$SECONDS
+            trap 'status=$?; printf "| %s | %s s | %s |\n" "$label" "$((SECONDS - started))" "$status" >> "$RUNNER_TEMP/ci-durations.md"' EXIT
+            "$@"
+          )
+
           case "${{ matrix.step }}" in
             fmt)
               cargo fmt --all -- --check
@@ -141,7 +160,7 @@ jobs:
               cargo clippy --all-targets --all-features -- -D warnings -D clippy::all -D clippy::pedantic
               ;;
             test)
-              cargo test --verbose
+              record_duration "Rust tests (including compilation)" cargo test --verbose
               ;;
             doc)
               RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
@@ -149,48 +168,70 @@ jobs:
             vault-client-typecheck)
               npm ci
               npm run typecheck
-              npm run test
+              record_duration "Vault client tests" npm run test
               ;;
             vault-ui-test)
               npm install
-              npm run test
+              record_duration "Vault UI tests" npm run test
               ;;
             frontend-lint)
               npm ci
               npm run lint
               ;;
             build-wasm)
-              RUSTFLAGS="-C target-cpu=mvp" cargo build \
+              RUSTFLAGS="-C target-cpu=mvp" record_duration "WASM compilation" cargo build \
                 -p neurowealth-vault \
                 --target wasm32-unknown-unknown \
                 --release
 
               WASM_DIR="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release"
               WASM_FILE="$WASM_DIR/neurowealth_vault.wasm"
-              wasm-opt --strip-target-features \
+              record_duration "WASM packaging (optimization)" wasm-opt --strip-target-features \
                 "$WASM_FILE" \
                 -o "$WASM_FILE"
 
               WASM_SIZE=$(stat -c%s "$WASM_FILE")
               LIMIT="${WASM_SIZE_LIMIT_BYTES:-1500000}"
               BASE_BRANCH="${GITHUB_BASE_REF:-${GITHUB_REF_NAME}}"
-              BASELINE_FILE=".github/wasm-size-history.json"
-              BASELINE_SOURCE_FILE="$BASELINE_FILE"
+              BASELINE_PATH=".github/wasm-size-history.json"
+              BASELINE_FILE="$GITHUB_WORKSPACE/$BASELINE_PATH"
               BASELINE_SIZE=""
-              DELTA_BYTES=""
               DELTA_DISPLAY="n/a"
 
               if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-                git fetch origin "$BASE_BRANCH" --depth=1 >/dev/null 2>&1 || true
-                if git show "origin/$BASE_BRANCH:$BASELINE_SOURCE_FILE" > "$RUNNER_TEMP/wasm-size-baseline.json" 2>/dev/null; then
-                  BASELINE_FILE="$RUNNER_TEMP/wasm-size-baseline.json"
-                else
-                  BASELINE_FILE="$BASELINE_SOURCE_FILE"
+                git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+                BASELINE_FILE="$RUNNER_TEMP/wasm-size-baseline.json"
+                if ! git show "$PR_BASE_SHA:$BASELINE_PATH" > "$BASELINE_FILE"; then
+                  rm -f "$BASELINE_FILE"
                 fi
               fi
 
               if [ -f "$BASELINE_FILE" ]; then
-                BASELINE_SIZE=$(python3 - "$BASELINE_FILE" "$BASE_BRANCH" -c "import json, sys; path, branch = sys.argv[1], sys.argv[2]; data = json.load(open(path)) if open(path) else {}; entry = data.get(branch, {}).get('latest'); print(entry.get('size_bytes', '') if entry else '')")
+                BASELINE_SIZE=$(python3 -c '
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as history:
+              latest = json.load(history).get(sys.argv[2], {}).get("latest", {})
+          size = latest.get("size_bytes")
+          if type(size) is int and size > 0:
+              print(size)
+          ' "$BASELINE_FILE" "$BASE_BRANCH")
+              fi
+
+              if [ -z "$BASELINE_SIZE" ] && [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+                BASE_WORKTREE="$RUNNER_TEMP/wasm-size-base"
+                git worktree add --detach "$BASE_WORKTREE" "$PR_BASE_SHA"
+                BASELINE_SIZE=$(
+                  cd "$BASE_WORKTREE/neurowealth-vault"
+                  export CARGO_TARGET_DIR="$RUNNER_TEMP/wasm-size-base-target"
+                  RUSTFLAGS="-C target-cpu=mvp" cargo build \
+                    -p neurowealth-vault --target wasm32-unknown-unknown --release
+                  BASE_WASM="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/neurowealth_vault.wasm"
+                  wasm-opt --strip-target-features "$BASE_WASM" -o "$RUNNER_TEMP/baseline.wasm"
+                  stat -c%s "$RUNNER_TEMP/baseline.wasm"
+                )
+                git worktree remove --force "$BASE_WORKTREE"
               fi
 
               if [ -n "$BASELINE_SIZE" ]; then
@@ -210,7 +251,7 @@ jobs:
                 echo "| Metric | Value |"
                 echo "|--------|-------|"
                 echo "| Optimised size | ${WASM_SIZE} bytes |"
-                echo "| Limit          | ${LIMIT} bytes |"
+                echo "| Configured threshold | ${LIMIT} bytes |"
                 if [ -n "$BASELINE_SIZE" ]; then
                   echo "| Baseline (${BASE_BRANCH}) | ${BASELINE_SIZE} bytes |"
                   echo "| Delta vs ${BASE_BRANCH} | ${DELTA_DISPLAY} |"
@@ -230,16 +271,16 @@ jobs:
               fi
 
               if [ "$GITHUB_EVENT_NAME" = "push" ] && { [ "$GITHUB_REF_NAME" = "main" ] || [ "$GITHUB_REF_NAME" = "develop" ]; }; then
-                python3 scripts/update_wasm_baseline.py "$WASM_SIZE" "$GITHUB_SHA" "$GITHUB_REF_NAME" "$BASELINE_FILE"
+                python3 "$GITHUB_WORKSPACE/scripts/update_wasm_baseline.py" "$WASM_SIZE" "$GITHUB_SHA" "$GITHUB_REF_NAME" "$BASELINE_FILE"
               fi
 
               # Validate storage layout compatibility gate
-              mkdir -p scripts/e2e-artifacts
-              python3 scripts/check-storage-layout.py \
+              mkdir -p "$GITHUB_WORKSPACE/scripts/e2e-artifacts"
+              python3 "$GITHUB_WORKSPACE/scripts/check-storage-layout.py" \
                 "$WASM_FILE" \
                 "$WASM_FILE" \
-                --migration-doc docs/UPGRADE_MIGRATION.md \
-                --output scripts/e2e-artifacts/storage_layout_diff.txt
+                --migration-doc "$GITHUB_WORKSPACE/docs/UPGRADE_MIGRATION.md" \
+                --output "$GITHUB_WORKSPACE/scripts/e2e-artifacts/storage_layout_diff.txt"
 
               # Export the WASM path for the artifact upload step.
               echo "WASM_FILE=$WASM_FILE" >> "$GITHUB_ENV"
@@ -260,25 +301,44 @@ jobs:
 
       - name: Upload optimised WASM artifact
         if: matrix.step == 'build-wasm'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: neurowealth-vault-wasm
           path: ${{ env.WASM_FILE }}
-          retention-days: 14
+          retention-days: 30
+
+      - name: Publish runtime summary
+        if: always() && (matrix.step == 'test' || matrix.step == 'build-wasm' || matrix.step == 'vault-client-typecheck' || matrix.step == 'vault-ui-test')
+        run: |
+          {
+            echo "## Runtime summary"
+            echo
+            if [[ -s "$RUNNER_TEMP/ci-durations.md" ]]; then
+              echo "| Step | Duration | Exit code |"
+              echo "| --- | ---: | ---: |"
+              cat "$RUNNER_TEMP/ci-durations.md"
+            else
+              echo "The timed steps did not start."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   kani-share-math:
+    needs: changes
+    if: needs.changes.outputs.contract == 'true'
     name: Kani Share-Accounting Proofs
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Run Kani proofs
         uses: model-checking/kani-github-action@v1.1
         with:
           args: --manifest-path neurowealth-vault/Cargo.toml -p share-math
 
   cargo-deny:
+    needs: changes
+    if: needs.changes.outputs.rust_audit == 'true'
     name: Dependency Audit (cargo-deny)
     runs-on: ubuntu-latest
     # The workflow-level weekly cron (Sunday 03:00 UTC) re-runs this job
@@ -289,7 +349,7 @@ jobs:
       issues: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run cargo-deny
         uses: EmbarkStudios/cargo-deny-action@v2
@@ -308,7 +368,7 @@ jobs:
         # already visible on the PR itself, while a scheduled failure has no
         # PR to surface it and would otherwise go unnoticed.
         if: failure() && github.event_name == 'schedule'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const title = 'Scheduled cargo-deny audit is failing (dependency advisory drift)';
@@ -364,7 +424,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -379,22 +439,25 @@ jobs:
       - name: Dual build + hash comparison
         run: bash scripts/check-reproducible-build.sh
 
+  # README links can target files anywhere in the repository.
   readme-check:
     name: README Validation
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate README
         run: bash scripts/check-readme.sh .
 
   security-audit:
+    needs: changes
+    if: needs.changes.outputs.security_docs == 'true'
     name: Security Documentation Audit
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify access control table accuracy (spec)
         run: bash scripts/check-access-control.sh
@@ -411,21 +474,129 @@ jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      contract: ${{ steps.filter.outputs.contract }}
-      vault_src: ${{ steps.filter.outputs.vault_src }}
+      contract: ${{ steps.select.outputs.contract }}
+      contract_changed: ${{ steps.filter.outputs.contract }}
+      frontend: ${{ steps.select.outputs.frontend }}
+      rust_audit: ${{ steps.select.outputs.rust_audit }}
+      security_docs: ${{ steps.select.outputs.security_docs }}
+      matrix: ${{ steps.select.outputs.matrix }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Check for contract changes
-        uses: dorny/paths-filter@v3
+        uses: actions/checkout@v7
+      - name: Group changed paths
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v4
         id: filter
         with:
+          base: ${{ github.ref_name == 'develop' && 'develop' || github.event.repository.default_branch }}
           filters: |
+            # A CI workflow edit exercises every group. Rust tooling and the
+            # contracts symlink are shared by the Cargo-based checks.
+            ci:
+              - '.github/workflows/ci.yml'
             contract:
               - 'neurowealth-vault/**'
-            vault_src:
+              - 'contracts'
+              - 'rust-toolchain*'
+              - '.cargo/**'
+            wasm:
+              - 'neurowealth-vault/**'
+              - 'contracts'
+              - 'rust-toolchain*'
+              - '.cargo/**'
+              - '.stellar-version'
+              - '.github/wasm-size-history.json'
+              - 'scripts/check-storage-layout.py'
+              - 'scripts/update_wasm_baseline.py'
+              - 'docs/UPGRADE_MIGRATION.md'
+            rust_audit:
+              - 'neurowealth-vault/**'
+              - 'contracts'
+              - 'rust-toolchain*'
+              - '.cargo/**'
+              - 'deny.toml'
+            panic_check:
+              - 'neurowealth-vault/**'
+              - 'contracts'
+              - 'rust-toolchain*'
+              - '.cargo/**'
+              - 'scripts/check-no-bare-panic.sh'
+            stale_check:
+              - 'neurowealth-vault/**'
+              - 'contracts'
+              - 'rust-toolchain*'
+              - '.cargo/**'
+              - 'scripts/check-stale-state-audit.sh'
+            # Both consumers install the vault client from a local file path.
+            client:
+              - 'packages/vault-client/**'
+              - 'contract-spec.json'
+              - 'shared/**'
+              - 'package*.json'
+              - 'tsconfig.json'
+            ui:
+              - 'packages/vault-client/**'
+              - 'contract-spec.json'
+              - 'shared/**'
+              - 'package*.json'
+              - 'tsconfig.json'
+              - 'packages/vault-ui/**'
+            frontend:
+              - 'packages/vault-client/**'
+              - 'contract-spec.json'
+              - 'shared/**'
+              - 'package*.json'
+              - 'tsconfig.json'
+              - 'frontend/**'
+              - 'playwright.config.ts'
+            security_docs:
+              - 'ARCHITECTURE.md'
+              - 'SECURITY.md'
+              - 'contract-spec.json'
+              - 'contracts'
               - 'neurowealth-vault/contracts/vault/src/**'
+              - 'scripts/check-access-control.sh'
+              - 'scripts/check-auth-matrix.py'
+              - 'scripts/check-balance-deprecation.sh'
+              - 'scripts/check-data-key-docs.sh'
+
+      - name: Select workspace checks
+        id: select
+        env:
+          CHANGED_GROUPS: ${{ steps.filter.outputs.changes || '[]' }}
+          RUN_ALL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' }}
+          RUN_E2E: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e') }}
+        run: |
+          if [[ "$RUN_ALL" == true ]]; then
+            CHANGED_GROUPS='["contract","wasm","rust_audit","panic_check","stale_check","client","ui","frontend","security_docs"]'
+          elif [[ "$RUN_E2E" == true ]]; then
+            CHANGED_GROUPS=$(jq -c '. + ["wasm"]' <<< "$CHANGED_GROUPS")
+          fi
+
+          for group in contract frontend rust_audit security_docs; do
+            selected=$(jq -c --arg group "$group" 'index($group) != null' <<< "$CHANGED_GROUPS")
+            echo "$group=$selected" >> "$GITHUB_OUTPUT"
+          done
+
+          matrix=$(jq -nc --argjson groups "$CHANGED_GROUPS" '
+            {include: [
+              {"name": "Format Check", "step": "fmt", "working_directory": "neurowealth-vault", "group": "contract"},
+              {"name": "Clippy Lint", "step": "clippy", "working_directory": "neurowealth-vault", "group": "contract"},
+              {"name": "Tests", "step": "test", "working_directory": "neurowealth-vault", "group": "contract"},
+              {"name": "Documentation Check", "step": "doc", "working_directory": "neurowealth-vault", "group": "contract"},
+              {"name": "Vault Client Typecheck", "step": "vault-client-typecheck", "working_directory": "packages/vault-client", "group": "client"},
+              {"name": "Vault UI Accessibility & Notifications", "step": "vault-ui-test", "working_directory": "packages/vault-ui", "group": "ui"},
+              {"name": "Frontend Lint", "step": "frontend-lint", "working_directory": "frontend", "group": "frontend"},
+              {"name": "Build WASM", "step": "build-wasm", "working_directory": "neurowealth-vault", "group": "wasm"},
+              {"name": "No Bare Panic Check", "step": "no-bare-panic", "working_directory": ".", "group": "panic_check"},
+              {"name": "Stale-State Audit Check", "step": "stale-state-audit", "working_directory": ".", "group": "stale_check"}
+            ] | map(select(.group as $group | $groups | index($group)) | del(.group))}
+          ')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   fuzz:
     name: Fuzz ${{ matrix.target }}
@@ -434,7 +605,7 @@ jobs:
     needs: [changes]
     if: |
       github.event_name == 'schedule' ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.vault_src == 'true')
+      (github.event_name == 'pull_request' && needs.changes.outputs.contract == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -446,7 +617,7 @@ jobs:
           - agent_update_timelock
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@nightly
@@ -480,7 +651,7 @@ jobs:
       github.event_name == 'schedule' ||
       (github.event_name == 'pull_request' && (
         contains(github.event.pull_request.labels.*.name, 'run-e2e') ||
-        needs.changes.outputs.contract == 'true'
+        needs.changes.outputs.contract_changed == 'true'
       ))
 
     # Required secrets:
@@ -492,7 +663,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Read Stellar CLI version
         id: cli-version
@@ -556,15 +727,15 @@ jobs:
 
       - name: Upload E2E artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-devnet-artifacts
           path: scripts/e2e-artifacts/
           retention-days: 14
 
-      - name: Cleanup testnet state
+      - name: Retry cleanup for this run
         if: always()
-        run: ./scripts/e2e-restore.sh --keep-artifacts
+        run: ./scripts/e2e-devnet.sh --cleanup "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Report failure details
         if: failure()
@@ -610,10 +781,12 @@ jobs:
           fi
 
   arithmetic-guard:
+    needs: changes
+    if: needs.changes.outputs.contract == 'true'
     name: Arithmetic overflow guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -644,3 +817,47 @@ jobs:
         run: bash scripts/check_arithmetic.sh
 
       # Summary is written to the GitHub Actions step summary by the script.
+
+  a11y-playwright:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    name: Accessibility Automated Tests (axe-core via Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright Chromium with system dependencies
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Build Next.js application
+        working-directory: frontend
+        run: npm run build
+
+      - name: Run axe-core accessibility tests
+        working-directory: frontend
+        run: npm run test:a11y
+
+      - name: Upload Accessibility Report Artifacts (HTML + JSON)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: accessibility-reports
+          path: frontend/accessibility-reports/
+          retention-days: 14
+
+
+# Cold/warm cache build benchmark (issue #791)

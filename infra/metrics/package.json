@@ -1,0 +1,14 @@
+{
+  "name": "@neurowealth/agent-metrics",
+  "version": "1.0.0",
+  "description": "Prometheus metrics middleware for the NeuroWealth AI agent",
+  "main": "metrics.js",
+  "scripts": {
+    "test": "node --test certificate-expiry.test.mjs rpc-tls-exporter.test.mjs",
+    "exporter": "node rpc-tls-exporter.js"
+  },
+  "dependencies": {
+    "express": "4.18.2",
+    "prom-client": "15.1.0"
+  }
+}

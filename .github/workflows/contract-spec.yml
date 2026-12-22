@@ -7,9 +7,13 @@ on:
       - develop
     paths:
       - 'neurowealth-vault/contracts/vault/src/**'
+      - 'neurowealth-vault/Cargo.toml'
+      - 'neurowealth-vault/Cargo.lock'
       - 'scripts/generate-spec.py'
       - 'scripts/validate-spec.py'
+      - 'scripts/vault-error-snapshot.json'
       - 'scripts/generate-client.js'
+      - 'scripts/bump-client-version.js'
       - '.github/workflows/contract-spec.yml'
   pull_request:
     branches:
@@ -17,11 +21,17 @@ on:
       - develop
     paths:
       - 'neurowealth-vault/contracts/vault/src/**'
+      - 'neurowealth-vault/Cargo.toml'
+      - 'neurowealth-vault/Cargo.lock'
       - 'contract-spec.json'
       - 'scripts/generate-spec.py'
       - 'scripts/validate-spec.py'
+      - 'scripts/vault-error-snapshot.json'
       - 'scripts/generate-client.js'
+      - 'scripts/bump-client-version.js'
       - 'packages/vault-client/src/generated/vault.ts'
+      - 'packages/vault-client/package.json'
+      - 'packages/vault-client/package-lock.json'
   workflow_dispatch:
 
 jobs:
@@ -29,16 +39,30 @@ jobs:
     name: Generate & Validate Contract Spec
     runs-on: ubuntu-latest
     permissions:
+      contents: write
       pull-requests: write
 
     steps:
       - name: 📥 Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       
       - name: 🐍 Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
+
+      - name: 🦀 Set up Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: 🏗️ Compile vault WASM
+        working-directory: neurowealth-vault
+        run: |
+          RUSTFLAGS="-C target-cpu=mvp" cargo build \
+            -p neurowealth-vault \
+            --target wasm32-unknown-unknown \
+            --release
       
       - name: 🔧 Generate contract specification
         run: |
@@ -50,6 +74,15 @@ jobs:
           echo "Validating specification against contract implementation..."
           echo "Local equivalent: python3 scripts/validate-spec.py"
           python3 scripts/validate-spec.py
+
+      - name: 🔒 Check generated spec has no drift
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --exit-code -- contract-spec.json || {
+            echo "❌ contract-spec.json is stale. Regenerate it with:"
+            echo "   python3 scripts/generate-spec.py"
+            exit 1
+          }
 
       - name: 🔬 Detect parameter and error-shape drift
         run: |
@@ -96,7 +129,7 @@ jobs:
           EOF
       
       - name: 🟦 Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '20'
 
@@ -105,6 +138,9 @@ jobs:
           echo "Generating TypeScript client from contract-spec.json..."
           node scripts/generate-client.js
 
+      - name: 📦 Bump vault-client version when spec changes
+        run: node scripts/bump-client-version.js
+
       - name: 🔍 TypeScript typecheck vault-client
         working-directory: packages/vault-client
         run: |
@@ -112,63 +148,51 @@ jobs:
           npm ci
           npm run typecheck
 
-      - name: 🔍 Check TypeScript client is up-to-date
+      - name: 🔍 Check generated client and package version are up-to-date
         if: github.event_name == 'pull_request'
         run: |
-          echo "Checking that generated TypeScript client matches current spec..."
-          if git diff --quiet packages/vault-client/src/generated/vault.ts; then
-            echo "✅ TypeScript client is up-to-date"
-          else
-            echo ""
-            echo "❌ Generated TypeScript client is stale!"
-            echo ""
-            echo "The file packages/vault-client/src/generated/vault.ts does not match"
-            echo "what would be generated from the current contract-spec.json."
-            echo ""
-            echo "Run the following command and commit the result:"
-            echo "  node scripts/generate-client.js"
-            echo ""
-            git diff packages/vault-client/src/generated/vault.ts
-            exit 1
-          fi
+          git diff --exit-code -- \
+            packages/vault-client/src/generated/vault.ts \
+            packages/vault-client/package.json \
+            packages/vault-client/package-lock.json || {
+              echo "❌ Generated vault-client files are stale. Run the contract-spec generation workflow locally and commit the result."
+              exit 1
+            }
 
       - name: 📦 Upload spec as artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: contract-spec
           path: |
             contract-spec.json
             packages/vault-client/src/generated/vault.ts
-          retention-days: 30
+          retention-days: 90
       
-      - name: 💾 Commit spec if changed
+      - name: 💾 Commit generated spec and client if changed
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
-          
-          if git diff --quiet contract-spec.json; then
-            echo "✅ Spec unchanged"
+          if git diff --quiet -- \
+            contract-spec.json \
+            packages/vault-client/src/generated/vault.ts \
+            packages/vault-client/package.json \
+            packages/vault-client/package-lock.json; then
+            echo "✅ Contract spec and TypeScript client are unchanged"
           else
-            echo "📝 Spec updated, committing changes..."
-            git add contract-spec.json
-            git commit -m "chore: update contract specification [skip ci]"
-            git push
-          fi
-
-          if git diff --quiet packages/vault-client/src/generated/vault.ts; then
-            echo "✅ TypeScript client unchanged"
-          else
-            echo "📝 TypeScript client updated, committing changes..."
-            git add packages/vault-client/src/generated/vault.ts
-            git commit -m "chore: regenerate TypeScript vault client [skip ci]"
+            git add \
+              contract-spec.json \
+              packages/vault-client/src/generated/vault.ts \
+              packages/vault-client/package.json \
+              packages/vault-client/package-lock.json
+            git commit -m "chore: regenerate contract spec and vault client [skip ci]"
             git push
           fi
       
       - name: 📋 Comment PR with spec summary
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: actions/github-script@v6
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const fs = require('fs');
